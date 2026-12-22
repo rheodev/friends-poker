@@ -144,6 +144,18 @@ export function evaluateHoldem(cards: readonly Card[]): Evaluation {
   return { category: HOLDEM_CATEGORY.HIGH, ranks: topBits(rankMask, 5) };
 }
 
+/** Returns five original cards in input order. Pass board first to prefer it on ties. */
+export function bestFiveHoldem(cards: readonly Card[]): Card[] {
+  const target = evaluateHoldem(cards);
+  const best = cards.slice();
+  // A card is dispensable if the remaining cards still make the same hand.
+  for (let i = best.length - 1; best.length > 5 && i >= 0; i--) {
+    const rest = best.filter((_, j) => j !== i);
+    if (compareHoldem(evaluateHoldem(rest), target) === 0) best.splice(i, 1);
+  }
+  return best;
+}
+
 export function compareHoldem(a: Evaluation, b: Evaluation): number {
   if (a.category !== b.category) return a.category - b.category;
   for (let i = 0; i < a.ranks.length; i++) {

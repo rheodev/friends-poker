@@ -6,6 +6,7 @@ import {
   Graphics,
   Label,
   Node,
+  sys,
   tween,
   UIOpacity,
   UITransform,
@@ -13,6 +14,17 @@ import {
 } from 'cc';
 import { getViewport, resetCursor } from './layout';
 import { sfx } from './sound';
+
+export let animations = sys.localStorage.getItem('fgf.animations') !== 'off';
+
+export function toggleAnimations() {
+  animations = !animations;
+  sys.localStorage.setItem('fgf.animations', animations ? 'on' : 'off');
+}
+
+export function reducedMotion() {
+  return !animations || (typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+}
 
 export const color = (hex: string, alpha = 255) => {
   const value = parseInt(hex.slice(1), 16);
@@ -33,11 +45,11 @@ export const THEME = {
   panelSoft: '#103125',
   border: '#255c47',
   borderSoft: '#1b4737',
-  primary: '#c9382e',
+  primary: '#b83229',
   primaryDark: '#8b2019',
   secondary: '#1c6d52',
   secondaryDark: '#104735',
-  amber: '#c47e1d',
+  amber: '#e5a544',
   amberDark: '#85520d',
   danger: '#6b272a',
   dangerDark: '#451618',
@@ -282,10 +294,20 @@ export function backdrop(parent: Node, alpha = 155, onClose?: () => void) {
 export function onTap(
   target: Node,
   handler: () => void,
-  options: { scale?: boolean; silent?: boolean } = {},
+  options: { scale?: boolean; silent?: boolean; face?: Node } = {},
 ) {
-  const { scale = true, silent = false } = options;
-  let pressed = false;
+  const { scale = true, silent = false, face = target } = options;
+  let finger: number | null | undefined;
+  let motion: ReturnType<typeof tween<Node>> | undefined;
+  const resize = (factor: number, seconds: number) => {
+    if (!scale) return;
+    motion?.stop();
+    if (reducedMotion()) {
+      face.setScale(1, 1, 1);
+      return;
+    }
+    motion = tween(face).to(seconds, { scale: new Vec3(factor, factor, 1) }, { easing: 'quadOut' }).start();
+  };
   let hovered = false;
 
   // PC Web mouse hover lift & pointer cursor
@@ -294,49 +316,33 @@ export function onTap(
     if (typeof document !== 'undefined' && document.body) {
       document.body.style.cursor = 'pointer';
     }
-    if (scale && !pressed) {
-      tween(target).stop();
-      tween(target).to(0.1, { scale: new Vec3(1.03, 1.03, 1) }, { easing: 'quadOut' }).start();
-    }
+    if (finger === undefined) resize(1.015, 0.1);
   });
   target.on(Node.EventType.MOUSE_LEAVE, () => {
     hovered = false;
     resetCursor();
-    if (scale && !pressed) {
-      tween(target).stop();
-      tween(target).to(0.12, { scale: new Vec3(1, 1, 1) }, { easing: 'quadOut' }).start();
-    }
+    if (finger === undefined) resize(1, 0.1);
   });
 
-  if (scale) {
-    target.on(Node.EventType.TOUCH_START, () => {
-      pressed = true;
-      tween(target).stop();
-      tween(target).to(0.06, { scale: new Vec3(0.94, 0.94, 1) }, { easing: 'quadOut' }).start();
-    });
-    const release = () => {
-      if (!pressed) return;
-      pressed = false;
-      tween(target).stop();
-      const rest = hovered ? 1.03 : 1;
-      tween(target).to(0.12, { scale: new Vec3(rest, rest, 1) }, { easing: 'backOut' }).start();
-    };
-    target.on(Node.EventType.TOUCH_CANCEL, release);
-    target.on(Node.EventType.TOUCH_END, () => {
-      release();
-      resetCursor();
-      sfx.unlock();
-      if (!silent) sfx.play('tap');
-      handler();
-    });
-  } else {
-    target.on(Node.EventType.TOUCH_END, () => {
-      resetCursor();
-      sfx.unlock();
-      if (!silent) sfx.play('tap');
-      handler();
-    });
-  }
+  target.on(Node.EventType.TOUCH_START, (event: EventTouch) => {
+    if (finger !== undefined) return;
+    finger = event.getID();
+    resize(0.965, 0.055);
+  });
+  const release = (event: EventTouch) => {
+    if (finger === undefined || finger !== event.getID()) return false;
+    finger = undefined;
+    resize(hovered ? 1.015 : 1, 0.12);
+    return true;
+  };
+  target.on(Node.EventType.TOUCH_CANCEL, release);
+  target.on(Node.EventType.TOUCH_END, (event: EventTouch) => {
+    if (!release(event)) return;
+    resetCursor();
+    sfx.unlock();
+    if (!silent) sfx.play('tap');
+    handler();
+  });
 }
 
 export type IconKind =
@@ -542,12 +548,14 @@ export function button(parent: Node, options: ButtonOptions) {
   } = options;
   const fill = enabled ? (options.fill ?? THEME.secondary) : THEME.disabled;
   const bevel = enabled ? (options.bevel ?? defaultBevel(fill)) : THEME.disabledDark;
-  const textFill = enabled ? (options.textFill ?? THEME.text) : THEME.muted;
+  const textFill = enabled ? (options.textFill ?? (fill === THEME.amber ? THEME.bgDeep : THEME.text)) : THEME.muted;
   const border = enabled
     ? (options.border ?? (fill === THEME.primary ? THEME.gold : THEME.border))
     : THEME.borderSoft;
 
-  const target = node(parent, x, y, width, height, enabled ? `btn:${name}` : `off:${name}`);
+  // Keep the touch bounds fixed while the face compresses under the finger.
+  const hit = node(parent, x, y, width, height, enabled ? `btn:${name}` : `off:${name}`);
+  const target = enabled ? node(hit, 0, 0, width, height, 'face') : hit;
   const g = target.addComponent(Graphics);
 
   // Soft drop shadow
@@ -590,7 +598,8 @@ export function button(parent: Node, options: ButtonOptions) {
   } else if (subtext) {
     const dy = Math.round(height * 0.16);
     label(target, text, 0, dy, size, textFill, { bold: true, maxWidth: width - 16 });
-    label(target, subtext, 0, -dy - 2, subSize, enabled ? THEME.goldBright : THEME.muted, {
+    const subFill = fill === THEME.amber || fill === THEME.primary ? textFill : THEME.goldBright;
+    label(target, subtext, 0, -dy - 2, subSize, enabled ? subFill : THEME.muted, {
       bold: true,
       maxWidth: width - 16,
     });
@@ -618,7 +627,7 @@ export function button(parent: Node, options: ButtonOptions) {
     label(cap, hotkey, 0, 0, 11, THEME.text, { bold: true, alpha: 210 });
   }
 
-  if (enabled) onTap(target, options.onClick);
+  if (enabled) onTap(hit, options.onClick, { face: target });
   return target;
 }
 
@@ -641,13 +650,17 @@ export function input(
   const lineH = Math.round(fontSize * 1.35);
   const background = node(parent, x, y, width, height);
   const g = background.addComponent(Graphics);
-  g.fillColor = color(THEME.bgDeep, 235);
-  g.roundRect(-width / 2, -height / 2, width, height, 16);
-  g.fill();
-  g.lineWidth = 2;
-  g.strokeColor = color(THEME.border, 190);
-  g.roundRect(-width / 2, -height / 2, width, height, 16);
-  g.stroke();
+  const drawField = (focused: boolean) => {
+    g.clear();
+    g.fillColor = color(THEME.bgDeep, 235);
+    g.roundRect(-width / 2, -height / 2, width, height, 16);
+    g.fill();
+    g.lineWidth = focused ? 3 : 2;
+    g.strokeColor = color(focused ? THEME.gold : THEME.border);
+    g.roundRect(-width / 2, -height / 2, width, height, 16);
+    g.stroke();
+  };
+  drawField(false);
 
   const field = node(background, 0, 0, width - 24, lineH, `btn:${options.name}`);
   for (const name of ['TEXT_LABEL', 'PLACEHOLDER_LABEL']) {
@@ -671,6 +684,8 @@ export function input(
   edit.maxLength = options.maxLength;
   edit.placeholder = options.placeholder;
   edit.string = options.value;
+  field.on('editing-did-began', () => drawField(true));
+  field.on('editing-did-ended', () => drawField(false));
   onTap(background, () => edit.focus(), { scale: false, silent: true });
   return edit;
 }
@@ -739,11 +754,19 @@ export function slider(parent: Node, options: SliderOptions): SliderHandle {
     knob.setPosition(-trackW / 2 + fillW, 0);
   };
 
+  let finger: number | null | undefined;
+  let grabOffset = 0;
+  const transform = holder.getComponent(UITransform)!;
   const applyTouch = (event: EventTouch) => {
     event.propagationStopped = true;
+    if (finger !== event.getID()) return;
     const uiPos = event.getUILocation();
-    const local = holder.getComponent(UITransform)!.convertToNodeSpaceAR(new Vec3(uiPos.x, uiPos.y, 0));
-    const ratio = Math.max(0, Math.min(1, (local.x + trackW / 2) / trackW));
+    const local = transform.convertToNodeSpaceAR(new Vec3(uiPos.x, uiPos.y, 0));
+    if (event.type === Node.EventType.TOUCH_START) {
+      const offset = local.x - knob.position.x;
+      grabOffset = Math.abs(offset) <= knobR ? offset : 0;
+    }
+    const ratio = Math.max(0, Math.min(1, (local.x - grabOffset + trackW / 2) / trackW));
     const next = max <= min ? min : Math.round(min + ratio * (max - min));
     if (next !== current) {
       current = next;
@@ -753,13 +776,22 @@ export function slider(parent: Node, options: SliderOptions): SliderHandle {
   };
 
   holder.on(Node.EventType.TOUCH_START, (event: EventTouch) => {
+    event.propagationStopped = true;
+    if (finger !== undefined || max <= min) return;
+    finger = event.getID();
+    knob.setScale(1.2, 1.2, 1);
     sfx.unlock();
     applyTouch(event);
   });
-  holder.on(Node.EventType.TOUCH_MOVE, (event: EventTouch) => applyTouch(event));
-  holder.on(Node.EventType.TOUCH_END, (event: EventTouch) => {
+  holder.on(Node.EventType.TOUCH_MOVE, applyTouch);
+  const release = (event: EventTouch) => {
     event.propagationStopped = true;
-  });
+    if (finger !== event.getID()) return;
+    finger = undefined;
+    knob.setScale(1, 1, 1);
+  };
+  holder.on(Node.EventType.TOUCH_END, release);
+  holder.on(Node.EventType.TOUCH_CANCEL, release);
   holder.on(Node.EventType.MOUSE_ENTER, () => {
     if (typeof document !== 'undefined' && document.body) {
       document.body.style.cursor = 'pointer';
@@ -772,6 +804,7 @@ export function slider(parent: Node, options: SliderOptions): SliderHandle {
     node: holder,
     setValue(value: number) {
       const clamped = Math.max(min, Math.min(max, Math.round(value)));
+      if (current === clamped) return;
       current = clamped;
       draw();
     },

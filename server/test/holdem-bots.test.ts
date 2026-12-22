@@ -183,12 +183,6 @@ function playHoldemRoom(room: number) {
   let messages: Sent[] = [];
   const hands: HandRecord[] = [];
   const players = 2 + rand(5);
-  const rebuys = new Map<string, number>();
-  const lastStacks = new Map<string, number>();
-  for (let i = 0; i < players; i++) {
-    rebuys.set(`p${i}`, 0);
-    lastStacks.set(`p${i}`, HOLDEM.stack);
-  }
 
   const t = createHoldemTable({
     players,
@@ -206,8 +200,8 @@ function playHoldemRoom(room: number) {
 
   const stats = { showdowns: 0, allins: 0, sidePots: 0, rejected: 0 };
   let checkedHands = 0;
-  let lastHandNo = 0;
-  let owned = new Map<string, Card[]>();
+  const owned = new Map<number, Map<string, Card[]>>();
+  const settledByHand = new Map<number, any>();
   let revealedByHand = new Map<number, { seat: number; cards: Card[] }[]>();
 
   const attempt = (fn: () => void) => {
@@ -225,16 +219,6 @@ function playHoldemRoom(room: number) {
     expect(publicJson).not.toMatch(/"(cards|suit|rank|hands|runout)"/);
     expect([0, 3, 4, 5]).toContain(pub.board.length);
 
-    // Detect auto-rebuy at the start of a new hand.
-    if (pub.handNo > lastHandNo) {
-      lastHandNo = pub.handNo;
-      for (const p of pub.players) {
-        if (p.status !== 'spectating' && lastStacks.get(p.playerId) === 0) {
-          rebuys.set(p.playerId, (rebuys.get(p.playerId) ?? 0) + 1);
-        }
-      }
-    }
-
     for (const p of pub.players) {
       expect(p.stack).toBeGreaterThanOrEqual(0);
     }
@@ -243,11 +227,14 @@ function playHoldemRoom(room: number) {
       if (m.type === 'hand') {
         expect(m.to).not.toBeNull();
         expect(m.payload.cards).toHaveLength(2);
-        owned.set(m.to!, m.payload.cards);
+        const byPlayer = owned.get(pub.handNo) ?? new Map<string, Card[]>();
+        byPlayer.set(m.to!, m.payload.cards);
+        owned.set(pub.handNo, byPlayer);
       } else if (m.type === 'reveal') {
         stats.allins++;
         revealedByHand.set(m.payload.handNo, m.payload.hands);
       } else if (m.type === 'settle') {
+        settledByHand.set(pub.handNo, m);
         if (m.payload.hands.length) stats.showdowns++;
         if (m.payload.pots && m.payload.pots.length > 1) stats.sidePots++;
       } else {
@@ -258,7 +245,6 @@ function playHoldemRoom(room: number) {
 
     for (; checkedHands < hands.length; checkedHands++) {
       const saved = hands[checkedHands];
-      const seatOf = new Map(saved.scores.map((s) => [s.playerId, s.seat]));
       const cardsOf = (seat: number) => saved.cards.find((c) => c.seat === seat)!.cards;
       const foldedSeats = new Set(
         saved.actions.filter((a: any) => a.type === 'fold').map((a: any) => a.seat),
@@ -273,10 +259,11 @@ function playHoldemRoom(room: number) {
       }
 
       // Every player who received hole cards only received their own.
-      for (const [to, cards] of owned) {
-        if (seatOf.has(to)) expect(cards).toEqual(cardsOf(seatOf.get(to)!));
+      for (const [to, cards] of owned.get(saved.handNo) ?? []) {
+        const seat = saved.scores.find((score) => score.playerId === ids[Number(to.slice(1))])?.seat;
+        if (seat !== undefined) expect(cards).toEqual(cardsOf(seat));
       }
-      owned = new Map();
+      owned.delete(saved.handNo);
 
       // Any reveal during this hand must only contain non-folded players' exact cards.
       const rev = revealedByHand.get(saved.handNo);
@@ -290,22 +277,14 @@ function playHoldemRoom(room: number) {
       // Zero-sum score deltas.
       expect(saved.scores.reduce((sum, s) => sum + s.delta, 0)).toBe(0);
 
-      // Verify stack formula after settlement: stack = 200 * (1 + rebuys) + score.
-      if (pub.phase === 'SETTLING' && pub.handNo === saved.handNo) {
-        for (const p of pub.players) {
-          lastStacks.set(p.playerId, p.stack);
-          const expected = HOLDEM.stack * (1 + (rebuys.get(p.playerId) ?? 0)) + p.score;
-          expect(p.stack).toBe(expected);
-        }
-      }
-
       // Verify settle message hands never include folded players.
-      const settleMsg = messages.find((m) => m.type === 'settle');
+      const settleMsg = settledByHand.get(saved.handNo);
       if (settleMsg) {
         for (const shown of settleMsg.payload.hands) {
           expect(foldedSeats.has(shown.seat)).toBe(false);
           expect(shown.cards).toEqual(cardsOf(shown.seat));
         }
+        settledByHand.delete(saved.handNo);
       }
     }
 

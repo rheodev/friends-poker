@@ -96,6 +96,10 @@ export class Table extends BaseTable<ZjhPlayCommand> {
     return Boolean(this.hand?.players.some((p) => p.seat === seat));
   }
 
+  protected resetMatch(): void {
+    this.lastWinner = null;
+  }
+
   protected clearHand(): void {
     this.hand = null;
   }

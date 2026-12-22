@@ -1,9 +1,13 @@
-import { Graphics, Label, Node, tween, Vec3 } from 'cc';
+import { Graphics, Label, Node, tween, UITransform, Vec3 } from 'cc';
+import type { EventTouch } from 'cc';
 import { LEVELS, MAX_SEATS, type Card, type ErrorCode, type SettleMessage } from '../shared/protocol';
 import { getViewport, resetCursor } from '../widgets/layout';
-import { avatar, card, chip, chipStack, drawPokerTable, fly, handRankInfo } from '../widgets/pieces';
+import qrcode from 'qrcode-generator';
+import { avatar, card, chip, chipColor, chipStack, drawPokerTable, fly, handRankInfo, type HandTier,
+  setTableTheme, tableTheme, TABLE_THEMES } from '../widgets/pieces';
 import { sfx } from '../widgets/sound';
 import {
+  animations,
   backdrop,
   badge,
   button,
@@ -15,12 +19,16 @@ import {
   onTap,
   panel,
   rect,
+  reducedMotion,
   ring,
   setOpacity,
   THEME,
+  toggleAnimations,
 } from '../widgets/ui';
 
 const EMOJIS = ['👍', '😂', '😎', '😭', '😡', '🤔', '🔥', '🍀'];
+const QUICK_CHAT = ['大家好！', '好牌！', '让我想想', '轮到你啦', '高手啊！', '再来一局'];
+const GIFTS = ['🌹', '🍻', '🥚'];
 const ERRORS: Partial<Record<ErrorCode, string>> = {
   NOT_HOST: '只有房主可以操作',
   NOT_READY: '还有玩家未准备',
@@ -135,18 +143,21 @@ export class TableView {
   protected cards: Card[] | null = null;
   protected settle: (SettleMessage & { handNo: number }) | null = null;
   private duelCards: { seat: number; cards: Card[] }[] = [];
-  protected menu: '' | 'raise' | 'compare' | 'emoji' | 'settings' | 'history' = '';
+  protected menu: '' | 'invite' | 'raise' | 'compare' | 'emoji' | 'settings' | 'history' = '';
   protected showRules = false;
   protected leaveConfirm = false;
   protected foldConfirmUntil = 0;
+  private topBetConfirmUntil = 0;
   protected emojiCooldownUntil = 0;
   protected settleEndsAt = 0;
   protected history: HandRecord[] = [];
+  private readonly shownStacks = new Map<number, number>();
   protected clockOffset = 0;
 
   protected countdown: Graphics | null = null;
   protected countdownLabel: Label | null = null;
   protected countdownIsMe = false;
+  private turnHint: { label: Label; text: string } | null = null;
   protected settleStatusLabel: Label | null = null;
   protected emojiCooldownLabel: Label | null = null;
   protected lastTickSecond = -1;
@@ -186,6 +197,7 @@ export class TableView {
     this.cards = null;
     this.settle = null;
     this.drawn = this.drawnHand = '';
+    this.shownStacks.clear();
     this.menu = '';
     this.showRules = false;
     this.leaveConfirm = false;
@@ -215,7 +227,14 @@ export class TableView {
     } else if (state.phase !== 'SETTLING') {
       this.settleEndsAt = 0;
     }
-    if (!previous || previous.turnSeq !== state.turnSeq) {
+    if (this.topBetConfirmUntil) {
+      const me = this.me();
+      if (!me || previous?.players[String(me.seat)]?.looked !== me.looked || state.phase !== 'BETTING') {
+        this.topBetConfirmUntil = 0;
+      }
+    }
+    if (!previous || previous.turnSeq !== state.turnSeq || previous.handNo !== state.handNo) {
+      this.topBetConfirmUntil = 0;
       if (this.menu === 'raise' || this.menu === 'compare') this.menu = '';
       this.foldConfirmUntil = 0;
       this.lastTickSecond = -1;
@@ -257,6 +276,18 @@ export class TableView {
       case 'emoji':
         this.showEmoji(payload.seat, EMOJIS[payload.id % EMOJIS.length]);
         return;
+      case 'chat':
+        if (QUICK_CHAT[payload.id]) {
+          this.showEmoji(payload.seat, QUICK_CHAT[payload.id], true);
+          this.toast(`${this.playerName(payload.seat)}：${QUICK_CHAT[payload.id]}`);
+        }
+        return;
+      case 'gift':
+        if (GIFTS[payload.id]) {
+          this.showGift(payload.seat, payload.targetSeat, GIFTS[payload.id]);
+          this.toast(`${this.playerName(payload.seat)} 送给 ${this.playerName(payload.targetSeat)} ${GIFTS[payload.id]}`);
+        }
+        return;
       case 'error': {
         const text = ERRORS[payload.code as ErrorCode];
         if (text) this.toast(text);
@@ -285,7 +316,7 @@ export class TableView {
       return false;
     }
 
-    const { phase, handNo, hostSeat, turnSeat, round, level } = this.state;
+    const { phase, handNo, hostSeat } = this.state;
 
     if (phase === 'WAITING' && handNo === 0 && (code === 'Space' || key === 'Enter')) {
       const host = me.seat === hostSeat;
@@ -326,7 +357,7 @@ export class TableView {
       if (chosen !== undefined) {
         sfx.unlock();
         sfx.play('tap');
-        this.play('raise', { level: chosen });
+        this.requestLevel(chosen);
         return true;
       }
     }
@@ -386,6 +417,10 @@ export class TableView {
       borderAlpha: 210,
     });
     label(box, text, 0, 0, wide ? 22 : 27, THEME.goldBright, { bold: true, maxWidth: w - 36 });
+    if (reducedMotion()) {
+      tween(box).delay(1.9).call(() => box.destroy()).start();
+      return;
+    }
     const op = setOpacity(box, 0);
     box.setPosition(0, y - 14);
     tween(box)
@@ -402,6 +437,10 @@ export class TableView {
     const now = Date.now();
 
     // Expire fold confirmation guard cleanly
+    if (this.topBetConfirmUntil && now >= this.topBetConfirmUntil) {
+      this.topBetConfirmUntil = 0;
+      this.render();
+    }
     if (this.foldConfirmUntil > 0 && now >= this.foldConfirmUntil) {
       this.foldConfirmUntil = 0;
       this.render();
@@ -432,7 +471,7 @@ export class TableView {
     const ringGraphics = this.countdown;
     if (!ringGraphics?.isValid || !this.state) return;
     const msLeft = Math.max(0, this.state.deadline - (now + this.clockOffset));
-    const ratio = Math.min(1, msLeft / 20000);
+    const ratio = Math.min(1, msLeft / ((this.state.turnSeconds || 20) * 1000));
     const sec = Math.ceil(msLeft / 1000);
     const urgent = sec <= 5 && msLeft > 0;
     const arcR = this.isWide() ? 45 : 52;
@@ -452,6 +491,15 @@ export class TableView {
     if (this.countdownLabel?.isValid) {
       this.countdownLabel.string = `${sec}s`;
       this.countdownLabel.color = color(urgent ? THEME.coral : THEME.goldBright);
+    }
+
+    if (this.turnHint?.label.isValid) {
+      const { label, text } = this.turnHint;
+      const message = sec > 0 ? `${text}  ·  ${sec} 秒` : '时间到，等待结果…';
+      if (label.string !== message) {
+        label.string = message;
+        label.color = color(sec <= 5 ? THEME.coral : THEME.goldBright);
+      }
     }
 
     if (this.countdownIsMe && urgent && sec !== this.lastTickSecond) {
@@ -512,12 +560,26 @@ export class TableView {
   }
 
   protected setMenu(menu: TableView['menu']) {
+    this.topBetConfirmUntil = 0;
     this.menu = this.menu === menu ? '' : menu;
     if (this.menu !== 'settings') {
       this.showRules = false;
       this.leaveConfirm = false;
     }
     this.render();
+  }
+
+  private requestLevel(level: number) {
+    const me = this.me();
+    if (!me || this.menu !== 'raise' || this.state.phase !== 'BETTING' || this.state.turnSeat !== me.seat) return;
+    if (level === LEVELS[LEVELS.length - 1] && Date.now() >= this.topBetConfirmUntil) {
+      this.topBetConfirmUntil = Date.now() + 3200;
+      this.toast(`最高档 ${level * (me.looked ? 2 : 1) * this.state.baseStake} 分，再点一次确认`);
+      this.render();
+      return;
+    }
+    this.topBetConfirmUntil = 0;
+    this.play('raise', { level });
   }
 
   /** Anti-misclick confirmation when folding a looked Pair or stronger hand. */
@@ -574,10 +636,11 @@ export class TableView {
       this.showRules,
       this.leaveConfirm,
       foldArmed,
+      this.topBetConfirmUntil,
       emojiCooling,
       this.history.length,
       this.cards,
-      sfx.enabled,
+      sfx.enabled, sfx.music, sfx.vibration, animations, tableTheme.id,
       ...this.extraRenderKey(),
     ]);
     if (key === this.drawn) return;
@@ -588,6 +651,7 @@ export class TableView {
     this.countdown = null;
     this.countdownLabel = null;
     this.countdownIsMe = false;
+    this.turnHint = null;
     this.settleStatusLabel = null;
     this.emojiCooldownLabel = null;
     this.potNode = null;
@@ -644,7 +708,7 @@ export class TableView {
         size: 19,
         fill: THEME.secondary,
         border: THEME.border,
-        onClick: () => this.actions.invite(),
+        onClick: () => this.setMenu('invite'),
       });
 
       button(bar, {
@@ -717,7 +781,7 @@ export class TableView {
       size: 23,
       fill: THEME.secondary,
       border: THEME.border,
-      onClick: () => this.actions.invite(),
+      onClick: () => this.setMenu('invite'),
     });
 
     button(bar, {
@@ -752,7 +816,7 @@ export class TableView {
   private renderCenter() {
     const wide = this.isWide();
     const [potX, potY] = this.potPos();
-    const { phase, handNo, totalHands, pot, round, level, code } = this.state;
+    const { phase, handNo, pot, code } = this.state;
 
     if (phase === 'WAITING') {
       const players = this.players().filter((p) => p.online);
@@ -779,9 +843,10 @@ export class TableView {
       });
       const readyCount = players.filter((p) => p.ready || p.seat === this.state.hostSeat).length;
       label(box, `房号  ${code}`, 0, wide ? 36 : 40, wide ? 27 : 30, THEME.goldBright, { bold: true });
+      label(box, `每筹码 ${this.state.baseStake || 1} 分  ·  行动 ${this.state.turnSeconds || 20} 秒`, 0, wide ? -88 : -99, wide ? 19 : 22, THEME.text);
       if (players.length < 2) {
         label(box, '等待好友加入（2–6 人开局）', 0, -4, wide ? 19 : 21, THEME.text, { maxWidth: 340 });
-        label(box, '点击右上角「邀请」复制链接发给好友', 0, wide ? -36 : -40, wide ? 17 : 19, THEME.muted, {
+        label(box, '点击「邀请」分享二维码或链接', 0, wide ? -36 : -40, wide ? 17 : 19, THEME.muted, {
           maxWidth: 340,
         });
       } else {
@@ -805,16 +870,24 @@ export class TableView {
 
     // Active Pot Medallion
     const potCard = panel(this.stage, potX, potY + 6, 256, wide ? 78 : 94, {
-      fill: '#072219',
-      alpha: 225,
+      fill: '#06251b',
+      alpha: 205,
       radius: wide ? 39 : 47,
       border: THEME.gold,
-      borderAlpha: 185,
+      borderAlpha: 125,
+      highlight: false,
       shadow: true,
     });
     this.potNode = potCard;
 
-    chipStack(potCard, -72, 0, pot, wide ? 14 : 16);
+    if (pot > 0) {
+      const radius = wide ? 14 : 16;
+      const g = potCard.getComponent(Graphics)!;
+      g.fillColor = color('#02110c', 155);
+      g.ellipse(-69, -radius, radius + 5, 6);
+      g.fill();
+      chipStack(potCard, -72, 0, pot, radius);
+    }
     label(potCard, '底池', 22, wide ? 19 : 23, wide ? 17 : 20, THEME.muted, { bold: true });
     label(potCard, String(pot), 22, wide ? -10 : -12, wide ? 38 : 44, THEME.goldBright, {
       bold: true,
@@ -870,19 +943,12 @@ export class TableView {
     const r = wide ? (isMe ? 36 : 37) : isMe ? 42 : 44;
 
     if (isWinner) {
-      const halo = ring(seat, 0, 0, r + 12, THEME.goldBright, 4.5, 220);
       ring(seat, 0, 0, r + 7, THEME.gold, 7, 255);
-      tween(halo)
-        .repeatForever(
-          tween(halo)
-            .to(0.65, { scale: new Vec3(1.09, 1.09, 1) }, { easing: 'sineInOut' })
-            .to(0.65, { scale: new Vec3(1, 1, 1) }, { easing: 'sineInOut' }),
-        )
-        .start();
     }
 
     if (isTurn) {
-      ring(seat, 0, 0, r + 11, THEME.gold, 2.5, 95);
+      ring(seat, 0, 0, r + 10, THEME.gold, 16, 38);
+      ring(seat, 0, 0, r + 11, THEME.goldBright, 2.5, 135);
     }
 
     avatar(seat, player.avatar, 0, 0, r);
@@ -943,6 +1009,7 @@ export class TableView {
     }
 
     const { text: plateSub, color: plateSubColor } = this.seatScoreText(player, isMe);
+    let scoreLabel: Label;
 
     if (isMe) {
       const plateW = wide ? 164 : 178;
@@ -960,7 +1027,7 @@ export class TableView {
         align: 'left',
         maxWidth: plateW - 28,
       });
-      label(plate, plateSub, -plateW / 2 + 16, wide ? -14 : -17, wide ? 19 : 22, plateSubColor, {
+      scoreLabel = label(plate, plateSub, -plateW / 2 + 16, wide ? -14 : -17, wide ? 19 : 22, plateSubColor, {
         bold: true,
         align: 'left',
         maxWidth: plateW - 28,
@@ -980,10 +1047,24 @@ export class TableView {
         bold: true,
         maxWidth: plateW - 14,
       });
-      label(plate, plateSub, 0, wide ? -11 : -13, wide ? 18 : 21, plateSubColor, {
+      scoreLabel = label(plate, plateSub, 0, wide ? -11 : -13, wide ? 18 : 21, plateSubColor, {
         bold: true,
         maxWidth: plateW - 14,
       });
+    }
+
+    const stack = player.stack;
+    if (typeof stack === 'number' && this.cardsPerPlayer() === 2) {
+      const from = this.shownStacks.get(player.seat);
+      this.shownStacks.set(player.seat, stack);
+      if (from !== undefined && from !== stack && phase !== 'WAITING' && !reducedMotion()) {
+        tween(scoreLabel.node).to(0.28, {}, {
+          onUpdate: (_, ratio) => {
+            const value = Math.round(from + (stack - from) * (ratio ?? 1));
+            scoreLabel.string = isMe ? `筹码 ${value}` : String(value);
+          },
+        }).call(() => { scoreLabel.string = plateSub; }).start();
+      }
     }
 
     const betShown = this.seatBetAmount(player);
@@ -1002,7 +1083,7 @@ export class TableView {
         1.5,
         190,
       );
-      chip(betPill, wide ? -20 : -22, 0, wide ? 8.5 : 10, THEME.gold);
+      chip(betPill, wide ? -20 : -22, 0, wide ? 8.5 : 10, chipColor(betShown));
       label(betPill, String(betShown), wide ? 9 : 10, 0, wide ? 18 : 21, THEME.goldBright, {
         bold: true,
         maxWidth: 44,
@@ -1028,8 +1109,10 @@ export class TableView {
         2,
       );
       label(tag, text, 0, 0, wide ? 23 : 29, delta > 0 ? THEME.goldBright : THEME.coral, { bold: true });
-      tag.setPosition(0, tagY - 12);
-      tween(tag).to(0.32, { position: new Vec3(0, tagY, 0) }, { easing: 'backOut' }).start();
+      if (!reducedMotion()) {
+        tag.setPosition(0, tagY - 12);
+        tween(tag).to(0.32, { position: new Vec3(0, tagY, 0) }, { easing: 'backOut' }).start();
+      }
     }
 
     if (isCompareTarget) {
@@ -1044,7 +1127,7 @@ export class TableView {
         width: wide ? 82 : 96,
         height: wide ? 24 : 28,
       });
-      tween(reticle)
+      if (!reducedMotion()) tween(reticle)
         .repeatForever(
           tween(reticle)
             .to(0.5, { scale: new Vec3(1.07, 1.07, 1) }, { easing: 'sineInOut' })
@@ -1172,12 +1255,14 @@ export class TableView {
     const inHand =
       me && me.status !== 'spectating' && this.state.phase !== 'WAITING' && this.state.phase !== 'ENDED';
     const visible = inHand && this.state.phase !== 'DEALING';
-    const canPeek = Boolean(visible && this.state.phase === 'BETTING' && me.status === 'active' && !me.looked);
-    const key = visible ? JSON.stringify([wide, this.cards, me.status, canPeek, this.state.rule235]) : '';
+    const canPeek = Boolean(visible && !this.cards && this.state.phase === 'BETTING' && me.status === 'active' && !me.looked);
+    const { handNo } = this.state;
+    const key = visible ? JSON.stringify([wide, this.cards, me.status, canPeek, this.state.rule235, handNo]) : '';
     if (key === this.drawnHand) return;
 
     const prevParsed = this.drawnHand ? JSON.parse(this.drawnHand) : null;
-    const reveal = this.cards !== null && prevParsed !== null && prevParsed[1] === null;
+    const still = reducedMotion();
+    const reveal = !still && this.cards !== null && prevParsed !== null && prevParsed[1] === null;
     this.drawnHand = key;
     this.hand.destroyAllChildren();
     if (!visible) return;
@@ -1189,7 +1274,103 @@ export class TableView {
 
     const fan = node(this.hand, 0, hy, spacing * 3 + 30, cardWidth * 1.55);
     if (canPeek) {
-      onTap(fan, () => this.actions.send('look'), { scale: true, silent: true });
+      // Keep the hit area stationary; only the backs move before the server replies.
+      const hit = node(this.hand, 0, hy, spacing * 3 + 30, cardWidth * 1.55);
+      const fold = node(hit, 0, 0);
+      const paper = fold.addComponent(Graphics);
+      let edge = 1;
+      let amount = 0;
+      // Reflect the lower corner across the crease. The underside is always unprinted.
+      const peel = (progress: number) => {
+        amount = progress;
+        paper.clear();
+        if (progress <= 0) return;
+        const x = edge * cardWidth * 0.5;
+        const y = -cardWidth * 0.71;
+        const d = cardWidth * (0.1 + 0.48 * progress);
+        const tip = x - edge * d;
+        paper.fillColor = color('#07130f', 205);
+        paper.moveTo(x, y);
+        paper.lineTo(x, y + d);
+        paper.lineTo(tip - edge * 4, y + d + 5);
+        paper.lineTo(tip, y);
+        paper.close();
+        paper.fill();
+        paper.fillColor = color(THEME.cardFace);
+        paper.moveTo(tip, y);
+        paper.lineTo(x, y + d);
+        paper.lineTo(tip, y + d);
+        paper.close();
+        paper.fill();
+        paper.strokeColor = color(THEME.gold, 230);
+        paper.lineWidth = 2;
+        paper.moveTo(tip, y);
+        paper.lineTo(x, y + d);
+        paper.stroke();
+      };
+      let finger: number | null | undefined;
+      let start = { x: 0, y: 0 };
+      let pressedAt = 0;
+      let sliding = false;
+      let retryAt = 0;
+      let motion: ReturnType<typeof tween<Node>> | undefined;
+      const finish = (look: boolean) => {
+        if (finger === undefined) return;
+        finger = undefined;
+        motion?.stop();
+        const from = amount;
+        if (still || !from) peel(0);
+        else motion = tween(fold).to(0.14, {}, {
+          onUpdate: (_, ratio) => peel(from * (1 - (ratio ?? 1))),
+        }).call(() => peel(0)).start();
+        if (!look || pressedAt < retryAt || !hit.activeInHierarchy || this.drawnHand !== key || this.cards) return;
+        if (this.state?.handNo !== handNo || this.state.phase !== 'BETTING' || this.menu || this.leaveConfirm) return;
+        const player = this.me();
+        if (player?.status !== 'active' || player.looked) return;
+        retryAt = Date.now() + 800;
+        this.actions.send('look');
+      };
+      hit.on(Node.EventType.TOUCH_START, (event: EventTouch) => {
+        if (finger !== undefined) return;
+        finger = event.getID();
+        start = event.getUILocation();
+        pressedAt = Date.now();
+        sliding = false;
+        motion?.stop();
+        const local = hit.getComponent(UITransform)!.convertToNodeSpaceAR(new Vec3(start.x, start.y, 0));
+        const index = Math.max(0, Math.min(2, Math.round(local.x / spacing) + 1));
+        const cx = (index - 1) * spacing;
+        edge = local.x < cx ? -1 : 1;
+        fold.setPosition(cx, yOffsets[index], 0);
+        fold.angle = angles[index];
+        peel(0.08);
+        motion = tween(fold)
+          .to(0.45, {}, { onUpdate: (_, ratio) => {
+            if (!still) peel(0.08 + 0.92 * (ratio ?? 1));
+          } })
+          .call(() => finish(true))
+          .start();
+      });
+      hit.on(Node.EventType.TOUCH_MOVE, (event: EventTouch) => {
+        if (finger === undefined || event.getID() !== finger) return;
+        const { x, y } = event.getUILocation();
+        const dy = y - start.y;
+        if (Math.abs(x - start.x) > cardWidth * 0.55 || dy < -10) return finish(false);
+        if (!sliding && Math.hypot(x - start.x, dy) < 10) return;
+        sliding = true;
+        motion?.stop();
+        const progress = Math.max(0, Math.min(1, dy / (cardWidth * 0.45)));
+        peel(progress);
+        if (progress === 1) finish(true);
+      });
+      hit.on(Node.EventType.TOUCH_CANCEL, (event: EventTouch) => {
+        if (event.getID() === finger) finish(false);
+      });
+      hit.on(Node.EventType.TOUCH_END, (event: EventTouch) => {
+        if (event.getID() === finger) finish(!sliding && Date.now() - pressedAt < 250);
+      });
+      // Retain the shared hover cursor and audio unlock without a second look handler.
+      onTap(hit, () => {}, { scale: false, silent: true });
     }
 
     [0, 1, 2].forEach((i) => {
@@ -1256,26 +1437,19 @@ export class TableView {
       if (reveal) {
         rankBadge.setScale(0.6, 0.6, 1);
         tween(rankBadge).delay(0.24).to(0.22, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
-        if (rank.tier === 'high' || rank.tier === 'epic') {
-          tween(this.fx)
-            .delay(0.22)
-            .call(() => {
-              sfx.play('bigHand');
-              this.burstSparkles(0, hy, rank.tier === 'epic' ? 16 : 10, rank.tier === 'epic' ? THEME.goldBright : THEME.gold);
-            })
-            .start();
-        }
+        this.celebrateSpecialHand(rankBadge, rank.tier, 0.24);
       }
     } else if (canPeek) {
-      const hint = badge(this.hand, wide ? '点击牌面或按 L 看牌' : '点击牌面看牌', 0, badgeY, {
+      const hint = badge(this.hand, wide ? '轻点、长按、上滑或按 L 看牌' : '轻点、长按或上滑看牌', 0, badgeY, {
         fill: THEME.panel,
         textFill: THEME.goldBright,
         border: THEME.goldDim,
         size: wide ? 16 : 20,
-        width: wide ? 196 : 168,
+        width: wide ? 248 : 232,
         height: wide ? 28 : 34,
         alpha: 225,
       });
+      if (still) return;
       const op = setOpacity(hint, 235);
       tween(op)
         .repeatForever(tween(op).to(1.0, { opacity: 145 }).to(1.0, { opacity: 245 }))
@@ -1302,7 +1476,7 @@ export class TableView {
     const wide = this.isWide();
     const me = this.me();
     if (!me) return;
-    const { phase, handNo, hostSeat, turnSeat, round, level } = this.state;
+    const { phase, handNo, hostSeat, turnSeat } = this.state;
 
     // Emoji button with 2s cooldown visual
     const cooling = this.emojiCooldownUntil > Date.now();
@@ -1385,13 +1559,24 @@ export class TableView {
     this.renderActionBar(dock, me, myTurn, wide, dockW);
   }
 
+  protected renderActionStatus(dock: Node, text: string, fill: string, myTurn: boolean, wide: boolean, dockW: number) {
+    if (!text) return;
+    const settling = this.state.phase === 'SETTLING';
+    const status = label(dock, text, 0, wide ? 32 : 52, wide ? 17 : 22, fill, {
+      bold: myTurn || settling,
+      maxWidth: dockW - 40,
+    });
+    if (myTurn) this.turnHint = { label: status, text };
+    if (settling && !this.settleStatusLabel) this.settleStatusLabel = status;
+  }
+
   protected renderActionBar(dock: Node, me: any, myTurn: boolean, wide: boolean, dockW: number) {
     const { phase, turnSeat, round, level } = this.state;
     const turnPlayer = this.players().find((p) => p.seat === turnSeat);
     let statusText = '';
     let statusColor = THEME.muted;
     if (myTurn) {
-      statusText = me.looked ? '轮到你行动 · 已看牌（双倍下注）' : '轮到你行动 · 闷牌中（单倍下注）';
+      statusText = me.looked ? '轮到你 · 已看牌，双倍下注' : '轮到你 · 闷牌，单倍下注';
       statusColor = THEME.goldBright;
     } else if (phase === 'BETTING' && turnPlayer) {
       statusText = `等待 ${turnPlayer.nickname} 行动…`;
@@ -1402,12 +1587,7 @@ export class TableView {
       statusText = '本局结算中…';
       statusColor = THEME.gold;
     }
-    if (statusText) {
-      label(dock, statusText, 0, wide ? 32 : 52, wide ? 16 : 20, statusColor, {
-        bold: myTurn,
-        maxWidth: dockW - 40,
-      });
-    }
+    this.renderActionStatus(dock, statusText, statusColor, myTurn, wide, dockW);
 
     const multiplier = me.looked ? 2 : 1;
     const targets = this.targets();
@@ -1439,7 +1619,7 @@ export class TableView {
       {
         name: 'compare',
         text: '比牌',
-        subtext: round >= 2 ? `${level * 2 * multiplier}分` : '第2轮',
+        subtext: round >= 2 ? `${level * 2 * multiplier * this.state.baseStake}分` : '第2轮',
         hotkey: 'B',
         fill: this.menu === 'compare' ? THEME.primary : THEME.amber,
         border: this.menu === 'compare' ? THEME.goldBright : THEME.goldDim,
@@ -1471,7 +1651,7 @@ export class TableView {
       {
         name: 'call',
         text: '跟注',
-        subtext: `${level * multiplier}分`,
+        subtext: `${level * multiplier * this.state.baseStake}分`,
         hotkey: 'C',
         fill: THEME.primary,
         border: THEME.goldBright,
@@ -1486,7 +1666,7 @@ export class TableView {
     const btnY = wide ? -10 : -14;
 
     actions.forEach((act, i) => {
-      const btn = button(dock, {
+      button(dock, {
         name: act.name,
         text: act.text,
         subtext: act.subtext,
@@ -1503,19 +1683,53 @@ export class TableView {
         enabled: act.enabled,
         onClick: act.onClick,
       });
-      if (act.name === 'fold' && foldArmed) {
-        tween(btn)
-          .repeatForever(
-            tween(btn)
-              .to(0.32, { scale: new Vec3(1.04, 1.04, 1) }, { easing: 'sineInOut' })
-              .to(0.32, { scale: new Vec3(1, 1, 1) }, { easing: 'sineInOut' }),
-          )
-          .start();
+    });
+  }
+
+  private renderInvitation() {
+    const { code, totalHands, baseStake, turnSeconds } = this.state;
+    const url = new URL(location.pathname, location.origin);
+    url.searchParams.set('room', code);
+    const close = () => this.setMenu('');
+    backdrop(this.menuLayer, 165, close);
+    const box = panel(this.menuLayer, 0, 0, 532, 604, { fill: THEME.panel, radius: 28, border: THEME.gold });
+    label(box, `房号  ${code}`, 0, 252, 34, THEME.goldBright, { bold: true });
+    label(box, `${totalHands} 局  ·  底分 ${baseStake || 1}  ·  每次行动 ${turnSeconds || 20} 秒`, 0, 201, 22, THEME.text);
+    button(box, { name: 'closeInvite', text: '×', x: 213, y: 249, width: 66, height: 64, size: 34, onClick: close });
+
+    const qr = qrcode(0, 'M');
+    qr.addData(url.href);
+    qr.make();
+    const size = qr.getModuleCount();
+    const unit = 320 / (size + 8);
+    const paper = rect(box, 0, 6, 320, 320, '#ffffff', 8);
+    const g = node(paper).addComponent(Graphics);
+    g.fillColor = color('#06100d');
+    for (let row = 0; row < size; row++) {
+      for (let col = 0; col < size;) {
+        if (!qr.isDark(row, col)) { col++; continue; }
+        const start = col;
+        while (col < size && qr.isDark(row, col)) col++;
+        g.rect((start - size / 2) * unit, (size / 2 - row - 1) * unit, (col - start) * unit, unit);
       }
+    }
+    g.fill();
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    label(box, local ? '本机演示 · 其他设备请使用局域网地址' : '扫码加入好友房', 0, -183, 21, THEME.muted);
+    const copy = () => this.actions.invite();
+    button(box, { name: 'copyInvite', text: '复制链接', x: -120, y: -244, width: 220, height: 70, size: 26, onClick: copy });
+    button(box, {
+      name: 'shareInvite', text: '分享邀请', x: 120, y: -244, width: 220, height: 70, size: 26, fill: THEME.primary,
+      onClick: () => {
+        if (!navigator.share) return copy();
+        void navigator.share({ title: '好友房', text: `来一起玩吧，房号 ${code}`, url: url.href })
+          .catch((err) => { if (err.name !== 'AbortError') copy(); });
+      },
     });
   }
 
   private renderMenu() {
+    if (this.menu === 'invite') return this.renderInvitation();
     const wide = this.isWide();
     const me = this.me();
     this.renderGameMenu(wide, me);
@@ -1523,8 +1737,8 @@ export class TableView {
     if (this.menu === 'emoji') {
       backdrop(this.menuLayer, 75, () => this.setMenu(''));
       const trayW = wide ? 640 : 708;
-      const trayH = wide ? 86 : 108;
-      const tray = panel(this.menuLayer, 0, wide ? -210 : -458, trayW, trayH, {
+      const trayH = wide ? 272 : 342;
+      const tray = panel(this.menuLayer, 0, wide ? -116 : -338, trayW, trayH, {
         fill: THEME.panel,
         alpha: 248,
         radius: 24,
@@ -1532,8 +1746,34 @@ export class TableView {
         borderAlpha: 200,
       });
       const step = wide ? 76 : 84;
+      const row = wide ? 58 : 74;
+      const centerY = wide ? -18 : -22;
+      const col = (trayW - 32) / 3;
+      QUICK_CHAT.forEach((text, id) => {
+        button(tray, {
+          name: `chat${id}`, text, x: (id % 3 - 1) * col, y: centerY + (1 - Math.floor(id / 3)) * row,
+          width: col - 10, height: row - 10, size: wide ? 20 : 25, fill: THEME.panelSoft,
+          onClick: () => {
+            this.actions.send('chat', { id });
+            this.setMenu('');
+          },
+        });
+      });
+      const host = me && me.seat === this.state.hostSeat;
+      button(tray, {
+        name: 'gifts', text: '互动礼物', x: host ? -col / 2 : 0, y: centerY + 2 * row,
+        width: col - 10, height: row - 10, size: wide ? 20 : 25, fill: THEME.secondary,
+        onClick: () => this.renderSocialTargets('gift'),
+      });
+      if (host) {
+        button(tray, {
+          name: 'manageRoom', text: '房间管理', x: col / 2, y: centerY + 2 * row,
+          width: col - 10, height: row - 10, size: wide ? 20 : 25, fill: THEME.secondary,
+          onClick: () => this.renderSocialTargets('manage'),
+        });
+      }
       EMOJIS.forEach((emoji, id) => {
-        const item = node(tray, -((EMOJIS.length - 1) * step) / 2 + id * step, 0, wide ? 68 : 78, wide ? 68 : 78, `btn:emoji${id}`);
+        const item = node(tray, -((EMOJIS.length - 1) * step) / 2 + id * step, centerY - row - 10, wide ? 68 : 78, wide ? 68 : 78, `btn:emoji${id}`);
         circle(item, 0, 0, wide ? 28 : 34, THEME.panelSoft, 220, THEME.border, 1.5);
         label(item, emoji, 0, -1, wide ? 34 : 42);
         onTap(item, () => {
@@ -1649,15 +1889,21 @@ export class TableView {
         });
       }
 
-      modal.setScale(0.92, 0.92, 1);
-      tween(modal).to(0.18, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+      if (!reducedMotion()) {
+        modal.setScale(0.92, 0.92, 1);
+        tween(modal).to(0.18, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+      }
     }
 
     // Settings + Rules modal (with mid-game Leave Room confirmation)
     if (this.menu === 'settings') {
       backdrop(this.menuLayer, 145, () => this.setMenu(''));
       const modalW = 560;
-      const modalH = wide ? (this.showRules ? 548 : 368) : this.showRules ? 690 : 460;
+      const btnH = wide ? 46 : 66;
+      const rowGap = wide ? 56 : 80;
+      const boxH = wide ? 172 : 212;
+      const rulesHeight = this.showRules ? boxH + rowGap - btnH : 0;
+      const modalH = (wide ? 420 : 580) + rulesHeight;
       const modal = panel(this.menuLayer, 0, wide ? 12 : 80, modalW, modalH, {
         fill: THEME.panel,
         alpha: 252,
@@ -1667,32 +1913,50 @@ export class TableView {
       });
 
       const topY = modalH / 2;
-      label(modal, '牌桌设置', 0, topY - (wide ? 38 : 46), wide ? 28 : 34, THEME.goldBright, { bold: true });
+      label(modal, `牌桌设置 · ${tableTheme.name}`, 0, topY - (wide ? 34 : 46), wide ? 28 : 34, THEME.goldBright, { bold: true });
 
       const closeBtn = node(modal, 232, topY - (wide ? 38 : 46), 48, 48, 'btn:closeSettings');
       circle(closeBtn, 0, 0, wide ? 19 : 22, THEME.panelSoft, 240, THEME.border, 1.5);
       drawIcon(closeBtn, 'close', 0, 0, wide ? 17 : 20, THEME.muted);
       onTap(closeBtn, () => this.setMenu(''));
 
-      const btnH = wide ? 56 : 74;
-      const rowGap = wide ? 68 : 90;
+      const firstY = topY - (wide ? 92 : 126);
+      TABLE_THEMES.forEach((theme, i) => {
+        const selected = theme === tableTheme;
+        button(modal, {
+          name: `theme-${theme.id}`, text: theme.name,
+          x: (i - 1.5) * 120, y: firstY, width: 112, height: btnH,
+          radius: 14, size: wide ? 19 : 23, fill: theme.light,
+          border: selected ? THEME.goldBright : theme.glow,
+          textFill: selected ? THEME.goldBright : THEME.text,
+          onClick: () => {
+            if (selected) return;
+            setTableTheme(theme);
+            this.bg.destroyAllChildren();
+            drawPokerTable(this.bg);
+            this.render();
+          },
+        });
+      });
 
-      button(modal, {
-        name: 'sound',
-        text: sfx.enabled ? '音效：已开启' : '音效：已静音',
-        icon: sfx.enabled ? 'soundOn' : 'soundOff',
-        x: 0,
-        y: topY - (wide ? 104 : 134),
-        width: 472,
-        height: btnH,
-        radius: 15,
-        size: wide ? 22 : 28,
-        fill: sfx.enabled ? THEME.secondary : THEME.panelSoft,
-        border: sfx.enabled ? THEME.gold : THEME.border,
-        onClick: () => {
-          sfx.toggle();
-          this.render();
-        },
+      const toggles = [
+        { name: 'sound', text: '游戏音效', on: sfx.enabled, toggle: () => sfx.toggle() },
+        { name: 'music', text: '背景音乐', on: sfx.music, toggle: () => sfx.toggleMusic() },
+        { name: 'vibration', text: '振动提醒', on: sfx.vibration, toggle: () => sfx.toggleVibration() },
+        { name: 'animations', text: '桌面动画', on: animations, toggle: toggleAnimations },
+      ];
+      toggles.forEach(({ name, text, on, toggle }, i) => {
+        button(modal, {
+          name, text: `${text}：${on ? '开' : '关'}`,
+          x: i % 2 ? 121 : -121, y: firstY - (1 + Math.floor(i / 2)) * rowGap,
+          width: 230, height: btnH, radius: 15, size: wide ? 21 : 26,
+          fill: on ? THEME.secondary : THEME.panelSoft,
+          border: on ? THEME.gold : THEME.border,
+          onClick: () => {
+            toggle();
+            this.render();
+          },
+        });
       });
 
       button(modal, {
@@ -1700,7 +1964,7 @@ export class TableView {
         text: this.showRules ? '收起牌型规则' : '查看牌型规则',
         icon: 'book',
         x: 0,
-        y: topY - (wide ? 104 + rowGap : 226),
+        y: firstY - 3 * rowGap,
         width: 472,
         height: btnH,
         radius: 15,
@@ -1713,10 +1977,9 @@ export class TableView {
         },
       });
 
-      let nextY = topY - (wide ? 104 + rowGap * 2 : 322);
+      let nextY = firstY - 4 * rowGap;
       if (this.showRules) {
-        const boxH = wide ? 172 : 212;
-        const boxY = topY - (wide ? 298 : 380);
+        const boxY = nextY - (boxH - btnH) / 2;
         const rulesBox = rect(modal, 0, boxY, 472, boxH, THEME.bgDeep, 16, 225, THEME.border, 1.5, 160);
         const lines = this.ruleLines();
         lines.forEach((line, idx) => {
@@ -1730,7 +1993,7 @@ export class TableView {
             { align: 'left', maxWidth: 428 },
           );
         });
-        nextY = wide ? topY - 424 : topY - 548;
+        nextY -= rulesHeight;
       }
 
       button(modal, {
@@ -1773,9 +2036,6 @@ export class TableView {
           this.actions.leave();
         },
       });
-
-      modal.setScale(0.92, 0.92, 1);
-      tween(modal).to(0.18, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
     }
   }
 
@@ -1823,8 +2083,8 @@ export class TableView {
         const bx = -((levels.length - 1) * itemStep) / 2 + i * itemStep;
         button(tray, {
           name: `level${l}`,
-          text: `${l * mult} 分`,
-          subtext: `档位 ${l}`,
+          text: `${l * mult * this.state.baseStake} 分`,
+          subtext: this.topBetConfirmUntil && l === LEVELS[LEVELS.length - 1] ? '确认加注' : `档位 ${l}`,
           hotkey: String(i + 1),
           x: bx,
           y: 0,
@@ -1835,11 +2095,13 @@ export class TableView {
           subSize: wide ? 15 : 18,
           fill: THEME.primary,
           border: THEME.goldBright,
-          onClick: () => this.play('raise', { level: l }),
+          onClick: () => this.requestLevel(l),
         });
       });
-      tray.setScale(0.92, 0.92, 1);
-      tween(tray).to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+      if (!reducedMotion()) {
+        tray.setScale(0.92, 0.92, 1);
+        tween(tray).to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+      }
     }
   }
 
@@ -1887,6 +2149,10 @@ export class TableView {
       alpha: 245,
     });
 
+    if (reducedMotion()) {
+      tween(pill).delay(1.65).call(() => pill.destroy()).start();
+      return;
+    }
     pill.setScale(0.55, 0.55, 1);
     const op = setOpacity(pill, 255);
     tween(pill)
@@ -1899,8 +2165,47 @@ export class TableView {
     tween(op).delay(1.3).to(0.35, { opacity: 0 }).start();
   }
 
+  protected celebrateSpecialHand(rankBadge: Node, tier: HandTier, delay = 0) {
+    if (tier !== 'epic') return;
+    tween(rankBadge).delay(delay).call(() => {
+      if (!rankBadge.isValid) return;
+      sfx.play('bigHand');
+      if (reducedMotion()) return;
+      const edge = rankBadge.getComponent(UITransform)!.width / 2;
+      const rays = node(rankBadge);
+      const g = rays.addComponent(Graphics);
+      g.strokeColor = color(THEME.goldBright);
+      g.lineWidth = 3;
+      for (const side of [-1, 1]) {
+        for (const row of [-1, 0, 1]) {
+          g.moveTo(side * (edge + 6), row * 6);
+          g.lineTo(side * (edge + (row ? 20 : 30)), row * 14);
+        }
+      }
+      g.stroke();
+      tween(rays).to(0.42, { scale: new Vec3(1.16, 1.2, 1) }, { easing: 'quadOut' }).start();
+      tween(setOpacity(rays, 255)).delay(0.35).to(0.3, { opacity: 0 }).call(() => rays.destroy()).start();
+    }).start();
+  }
+
+  private pulseSeat(seat: number, hex: string, duration: number) {
+    if (reducedMotion()) return;
+    const [x, y] = this.position(seat);
+    const radius = this.isWide() ? 48 : 55;
+    const halo = ring(this.fx, x, y, radius, hex, 3, 210);
+    ring(halo, 0, 0, radius, hex, 12, 55);
+    tween(halo).to(duration, { scale: new Vec3(1.24, 1.24, 1) }, { easing: 'quadOut' }).start();
+    tween(setOpacity(halo, 255)).to(duration, { opacity: 0 }).call(() => halo.destroy()).start();
+  }
+
+  protected showAllIn(seat: number) {
+    this.pulseSeat(seat, THEME.coral, 0.45);
+    sfx.play('allIn');
+  }
+
   /** Lightweight celebratory golden diamond sparkle burst. */
   protected burstSparkles(cx: number, cy: number, count: number, hex: string) {
+    if (reducedMotion()) return;
     const wide = this.isWide();
     const radius = wide ? 120 : 155;
     for (let i = 0; i < count; i++) {
@@ -1937,6 +2242,11 @@ export class TableView {
     const mine = this.me()?.seat;
     const before = (seat: number) => previous.players[String(seat)];
 
+    if (state.phase === 'BETTING' && state.turnSeat === mine &&
+        (previous.phase !== 'BETTING' || previous.turnSeq !== state.turnSeq)) {
+      sfx.play('turn');
+    }
+
     if (state.handNo > previous.handNo) {
       const active = this.players().filter((p) => p.status !== 'spectating');
       const perPlayer = this.cardsPerPlayer();
@@ -1958,13 +2268,25 @@ export class TableView {
             DEAL_STEP * 1.8,
             order++ * DEAL_STEP,
             () => sfx.play('deal'),
-            player.seat === mine ? 0 : 180,
+            player.seat === mine ? 18 - offset * 5 : 180,
           );
         }
       }
       return;
     }
 
+    for (const player of this.players()) {
+      if (player.status !== 'folded' || before(player.seat)?.status !== 'active') continue;
+      const own = player.seat === mine;
+      const [x, y] = this.position(player.seat);
+      const count = this.cardsPerPlayer();
+      for (let i = 0; i < count; i++) {
+        const offset = i - (count - 1) / 2;
+        const start: [number, number] = own ? [offset * (wide ? 90 : 138), hy] : [x + offset * 16, y];
+        fly(this.fx, (p) => card(p, 0, 0, wide ? 40 : 48), start,
+          [pot[0] + 114 + offset * 8, pot[1] - 28], 0.32, i * 0.04, undefined, -115 + i * 18);
+      }
+    }
     this.animateAction(previous, state);
   }
 
@@ -2009,7 +2331,7 @@ export class TableView {
         for (let i = 0; i < count; i++) {
           fly(
             this.fx,
-            (p) => chip(p, 0, 0, wide ? 13 : 16, i % 2 === 0 ? THEME.gold : '#d44235'),
+            (p) => chip(p, 0, 0, wide ? 13 : 16, chipColor(added)),
             [from[0] + (i - 1) * 8, from[1]],
             [pot[0] - 42 + (i - 1) * 9, pot[1] + 6],
             0.34,
@@ -2020,8 +2342,8 @@ export class TableView {
     }
 
     if (anyBet) {
-      sfx.play(isRaise ? 'raise' : 'chip');
-      if (this.potNode?.isValid) {
+      tween(this.fx).delay(0.32).call(() => sfx.play(isRaise ? 'raise' : 'chip')).start();
+      if (this.potNode?.isValid && !reducedMotion()) {
         tween(this.potNode)
           .delay(0.28)
           .to(0.1, { scale: new Vec3(1.12, 1.12, 1) }, { easing: 'quadOut' })
@@ -2030,9 +2352,6 @@ export class TableView {
       }
     }
 
-    if (state.turnSeq !== previous.turnSeq && state.turnSeat === mine) {
-      sfx.play('turn');
-    }
   }
 
   private showDuel({ seat, targetSeat, winnerSeat }: Duel) {
@@ -2041,9 +2360,9 @@ export class TableView {
     this.duelCards = [];
     this.overlay.destroyAllChildren();
 
+    const still = reducedMotion();
     const dim = backdrop(this.overlay, 185);
-    const dimOp = setOpacity(dim, 0);
-    tween(dimOp).to(0.18, { opacity: 255 }).start();
+    if (!still) tween(setOpacity(dim, 0)).to(0.18, { opacity: 255 }).start();
 
     const arena = panel(this.overlay, 0, wide ? 14 : 90, wide ? 780 : 712, wide ? 410 : 470, {
       fill: '#081b15',
@@ -2056,16 +2375,25 @@ export class TableView {
     const slash = node(arena, 0, 0).addComponent(Graphics);
     slash.strokeColor = color(THEME.gold, 50);
     slash.lineWidth = 3;
-    slash.moveTo(0, wide ? 165 : 195);
-    slash.lineTo(0, wide ? -165 : -195);
+    slash.moveTo(28, wide ? 142 : 168);
+    slash.lineTo(-42, wide ? -165 : -195);
     slash.stroke();
 
     label(arena, '比牌对决', 0, wide ? 170 : 198, wide ? 24 : 28, THEME.goldBright, { bold: true });
 
     const players = this.players();
     [seat, targetSeat].forEach((s, side) => {
-      const targetX = side === 0 ? (wide ? -215 : -194) : wide ? 215 : 194;
-      const column = node(arena, side === 0 ? -560 : 560, -10);
+      const direction = side === 0 ? -1 : 1;
+      const targetX = direction * (wide ? 215 : 194);
+      const column = node(arena, targetX, -4);
+      if (!still) {
+        column.setPosition(targetX + direction * 64, -4, 0);
+        tween(setOpacity(column, 0)).to(0.16, { opacity: 255 }).start();
+        tween(column)
+          .to(0.22, { position: new Vec3(targetX - direction * 12, -4, 0) }, { easing: 'quadOut' })
+          .to(0.1, { position: new Vec3(targetX, -4, 0) }, { easing: 'quadOut' })
+          .start();
+      }
       const player = players.find((p) => p.seat === s);
       const isWinner = s === winnerSeat;
 
@@ -2084,92 +2412,120 @@ export class TableView {
       const held = cards.find((h) => h.seat === s)?.cards;
       const cardY = wide ? -74 : -86;
       const cw = wide ? 64 : 70;
-      [0, 1, 2].forEach((i) => card(column, (i - 1) * (wide ? 70 : 76), cardY, cw, held?.[i], (1 - i) * 4));
+      for (let i = 0; i < 3; i++) {
+        const x = (i - 1) * (wide ? 70 : 76);
+        const angle = (1 - i) * 4;
+        const face = held?.[i];
+        const back = card(column, x, cardY, cw, still ? face : undefined, angle);
+        if (still || !face) continue;
+        tween(back)
+          .delay(0.32 + i * 0.13 + side * 0.055)
+          .to(0.1, { scale: new Vec3(0, 1.06, 1) }, { easing: 'quadIn' })
+          .call(() => {
+            if (!column.isValid) return;
+            back.destroy();
+            if (side === 0) sfx.play('flip');
+            const front = card(column, x, cardY, cw, face, angle);
+            front.setScale(0, 1.06, 1);
+            tween(front).to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+          })
+          .start();
+      }
       if (held && held.length === 3) {
         const info = handRankInfo(held, this.state?.rule235);
-        badge(column, info.text, 0, wide ? -134 : -156, {
+        const rank = badge(column, info.text, 0, wide ? -134 : -156, {
           fill: THEME.panelSoft,
           textFill: THEME.goldBright,
           border: THEME.goldDim,
           size: wide ? 17 : 19,
           height: wide ? 26 : 30,
         });
+        if (!still) {
+          rank.setScale(0, 0, 1);
+          tween(rank).delay(0.9).to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'quadOut' }).start();
+        }
       }
 
-      tween(column)
-        .to(0.32, { position: new Vec3(targetX, -10, 0) }, { easing: 'backOut' })
-        .delay(0.75)
-        .call(() => {
-          if (!column.isValid) return;
-          if (isWinner) {
-            ring(column, 0, wide ? 96 : 114, wide ? 52 : 60, THEME.goldBright, 5.5, 255);
-            const winBadge = badge(column, '胜利', 0, wide ? -170 : -198, {
-              fill: THEME.primary,
-              textFill: THEME.goldBright,
-              border: THEME.goldBright,
-              size: wide ? 22 : 26,
-              width: wide ? 114 : 126,
-              height: wide ? 38 : 44,
-            });
-            winBadge.setScale(0.5, 0.5, 1);
-            tween(winBadge).to(0.22, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
-            tween(column).to(0.22, { scale: new Vec3(1.07, 1.07, 1) }, { easing: 'backOut' }).start();
-          } else {
-            rect(column, 0, -10, wide ? 260 : 266, wide ? 310 : 354, '#000000', 18, 150);
-            badge(column, '惜败', 0, wide ? -170 : -198, {
-              fill: '#2c1718',
-              textFill: THEME.coral,
-              border: THEME.coral,
-              size: wide ? 21 : 24,
-              width: wide ? 104 : 112,
-              height: wide ? 34 : 40,
-            });
-            tween(column)
-              .by(0.05, { position: new Vec3(-10, 0, 0) })
-              .by(0.05, { position: new Vec3(20, 0, 0) })
-              .by(0.05, { position: new Vec3(-10, 0, 0) })
-              .start();
-          }
-        })
-        .start();
+      const verdict = () => {
+        if (!column.isValid) return;
+        if (isWinner) {
+          ring(column, 0, wide ? 96 : 114, wide ? 52 : 60, THEME.goldBright, 5);
+        } else {
+          rect(column, 0, 0, wide ? 260 : 266, wide ? 306 : 354, '#000000', 18, 125);
+        }
+        const ink = isWinner ? THEME.goldBright : THEME.coral;
+        const result = badge(column, isWinner ? '胜利' : '惜败', 0, wide ? -172 : -200, {
+          fill: isWinner ? THEME.primary : '#2c1718',
+          textFill: ink,
+          border: ink,
+          size: wide ? 22 : 26,
+          width: wide ? 114 : 126,
+          height: wide ? 38 : 44,
+        });
+        if (still) return;
+        result.setScale(0.65, 0.65, 1);
+        tween(result).to(0.2, { scale: new Vec3(1, 1, 1) }, { easing: 'quadOut' }).start();
+        if (isWinner) {
+          tween(column).by(0.2, { position: new Vec3(0, 6, 0) }, { easing: 'quadOut' }).start();
+        } else {
+          tween(column).to(0.2, { scale: new Vec3(0.94, 0.94, 1) }, { easing: 'quadOut' }).start();
+        }
+      };
+      if (still) verdict();
+      else tween(column).delay(1.08).call(verdict).start();
     });
 
     const vs = circle(arena, 0, 26, wide ? 38 : 44, THEME.primary, 255, THEME.goldBright, 4);
     label(vs, 'VS', 0, 0, wide ? 30 : 36, THEME.goldBright, { bold: true });
-    vs.setScale(2.4, 2.4, 1);
-    tween(vs).to(0.24, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+    if (!still) {
+      vs.setScale(0, 0, 1);
+      tween(vs).delay(0.1)
+        .to(0.12, { scale: new Vec3(1.18, 1.18, 1) }, { easing: 'quadOut' })
+        .to(0.12, { scale: new Vec3(1, 1, 1) }, { easing: 'quadOut' })
+        .start();
+      const ripple = ring(arena, 0, 26, wide ? 44 : 51, THEME.goldBright, 3);
+      tween(ripple).delay(0.22).to(0.3, { scale: new Vec3(1.8, 1.8, 1) }, { easing: 'quadOut' }).start();
+      tween(setOpacity(ripple, 0)).delay(0.22).to(0.03, { opacity: 210 }).to(0.27, { opacity: 0 }).start();
+    }
 
     sfx.play('compare');
     tween(arena)
       .delay(2.35)
-      .call(() => this.overlay.destroyAllChildren())
+      .call(() => {
+        if (dim.isValid) dim.destroy();
+        if (arena.isValid) arena.destroy();
+      })
       .start();
   }
 
-  protected showWin({ winners, deltas }: SettleMessage) {
+  protected showWin({ winners, deltas, pots }: SettleMessage) {
+    sfx.play('win');
+    if (reducedMotion()) return;
     const wide = this.isWide();
     const pot = this.potPos();
     const mySeat = this.me()?.seat;
 
-    for (const seat of winners) {
-      const dest = this.position(seat);
-      const count = seat === mySeat ? 8 : 6;
-      for (let i = 0; i < count; i++) {
-        fly(
-          this.fx,
-          (p) => chip(p, 0, 0, wide ? 14 : 17, i % 2 === 0 ? THEME.gold : THEME.goldBright),
-          [pot[0] + (i - count / 2) * 12, pot[1] + 6],
-          dest,
-          0.52,
-          i * 0.06,
-        );
+    for (const seat of winners) this.pulseSeat(seat, THEME.goldBright, 0.85);
+    const awards = pots?.length ? pots.map((p) => p.winners) : [winners];
+    for (const [index, seats] of awards.entries()) {
+      for (const seat of seats) {
+        const dest = this.position(seat);
+        const count = seat === mySeat ? 7 : 5;
+        for (let i = 0; i < count; i++) {
+          fly(
+            this.fx,
+            (p) => chip(p, 0, 0, wide ? 14 : 17, chipColor(pots?.[index]?.amount ?? this.state.pot)),
+            [pot[0] + (i - count / 2) * 12, pot[1] + 6], dest,
+            0.52, index * 0.45 + i * 0.055, undefined, 90 + i * 24,
+          );
+        }
       }
     }
 
-    if (mySeat !== undefined && winners.includes(mySeat)) {
-      const myDelta = deltas.find((d) => d.seat === mySeat)?.delta ?? 0;
+    const myDelta = deltas.find((d) => d.seat === mySeat)?.delta ?? 0;
+    if (myDelta > 0) {
       this.burstSparkles(pot[0], pot[1] + 8, 16, THEME.goldBright);
-      const ribbonY = wide ? 124 : 292;
+      const ribbonY = this.cardsPerPlayer() === 2 ? (wide ? 176 : 340) : (wide ? 124 : 292);
       const ribbon = panel(this.fx, 0, ribbonY, wide ? 286 : 330, wide ? 56 : 66, {
         fill: '#5c2118',
         alpha: 248,
@@ -2177,7 +2533,18 @@ export class TableView {
         border: THEME.goldBright,
         borderAlpha: 245,
       });
-      label(ribbon, `赢得本局  +${myDelta}`, 0, 0, wide ? 25 : 30, THEME.goldBright, { bold: true });
+      let streak = 0;
+      for (const hand of this.history) {
+        if (hand.myDelta <= 0 || hand.handNo !== this.state.handNo - streak) break;
+        streak++;
+      }
+      const title = streak > 1 ? `${streak} 连胜` : '赢得本局';
+      const amount = label(ribbon, `${title}  +0`, 0, 0, wide ? 25 : 30, THEME.goldBright, { bold: true });
+      tween(ribbon).delay(0.36).to(0.58, {}, {
+        onUpdate: (_, ratio) => {
+          amount.string = `${title}  +${Math.round(myDelta * (ratio ?? 1))}`;
+        },
+      }).call(() => { amount.string = `${title}  +${myDelta}`; }).start();
       ribbon.setScale(0.6, 0.6, 1);
       const op = setOpacity(ribbon, 255);
       tween(ribbon)
@@ -2189,18 +2556,87 @@ export class TableView {
         .start();
       tween(op).delay(2.18).to(0.35, { opacity: 0 }).start();
     }
-
-    sfx.play('win');
   }
 
-  private showEmoji(seat: number, emoji: string) {
+  private renderSocialTargets(mode: 'gift' | 'manage', confirm = '') {
+    const me = this.me();
+    if (!me || this.menu !== 'emoji' || (mode === 'manage' && me.seat !== this.state.hostSeat)) return;
+    const others = this.players().filter((p) => p.seat !== me.seat);
+    const wide = this.isWide();
+    const row = wide ? 66 : 86;
+    const size = wide ? 20 : 24;
+    const h = (Math.max(1, others.length) + 1) * row + 28;
+    this.menuLayer.destroyAllChildren();
+    backdrop(this.menuLayer, 145, () => this.setMenu(''));
+    const tray = panel(this.menuLayer, 0, 0, 640, h, { fill: THEME.panel, radius: 24, border: THEME.goldDim });
+    const top = h / 2 - 14 - row / 2;
+    label(tray, mode === 'gift' ? '互动礼物' : '房间管理', 0, top, size + 5, THEME.goldBright, { bold: true });
+    button(tray, {
+      name: 'socialBack', text: '返回', x: -246, y: top, width: 104, height: row - 14, size, fill: THEME.panelSoft,
+      onClick: () => {
+        this.menuLayer.destroyAllChildren();
+        this.renderMenu();
+      },
+    });
+    if (!others.length) label(tray, '暂无其他玩家', 0, top - row, size, THEME.muted);
+    others.forEach(({ seat, nickname, ready, online }, i) => {
+      const y = top - (i + 1) * row;
+      label(tray, `${seat + 1}号  ${nickname}`, -294, y, size, THEME.text, { align: 'left', maxWidth: 244 });
+      if (mode === 'gift') {
+        GIFTS.forEach((text, id) => {
+          button(tray, {
+            name: `gift${id}:${seat}`, text, x: 20 + id * 112, y, width: 100, height: row - 12,
+            size: size + 9, fill: THEME.panelSoft,
+            onClick: () => {
+              this.actions.send('gift', { id, targetSeat: seat });
+              this.setMenu('');
+            },
+          });
+        });
+        return;
+      }
+      const manage = (action: 'transferHost' | 'kick', text: string, x: number) => {
+        const name = `${action}:${seat}`;
+        button(tray, {
+          name, text: confirm === name ? '确认' + text : text, x, y, width: 158, height: row - 12, size,
+          fill: action === 'kick' ? THEME.danger : THEME.secondary,
+          onClick: () => {
+            if (confirm !== name) return this.renderSocialTargets(mode, name);
+            this.actions.send(action, { seat });
+            this.setMenu('');
+          },
+        });
+      };
+      if (online) manage('transferHost', '转让房主', 44);
+      else label(tray, '离线', 44, y, size, THEME.muted);
+      if (this.state.phase === 'WAITING' && !ready) manage('kick', '移出', 216);
+    });
+  }
+
+  private playerName(seat: number) {
+    return this.players().find((player) => player.seat === seat)?.nickname ?? `玩家${seat + 1}`;
+  }
+
+  private showGift(seat: number, targetSeat: number, gift: string) {
+    if (reducedMotion()) return this.showEmoji(targetSeat, gift);
+    fly(this.fx, (parent) => {
+      const item = node(parent, 0, 0);
+      label(item, gift, 0, 0, this.isWide() ? 48 : 60);
+      return item;
+    }, this.position(seat), this.position(targetSeat), 0.85);
+  }
+
+  private showEmoji(seat: number, emoji: string, chat = false) {
     const wide = this.isWide();
     const { x, y, side } = this.slot(seat);
-    const dx = wide ? 56 : 68;
+    const dx = chat ? (wide ? 98 : 116) : (wide ? 56 : 68);
     const bx = side === 'right' ? x - dx : x + dx;
     const by = y + (wide ? 44 : 54);
-    const bubble = circle(this.fx, bx, by, wide ? 32 : 40, '#fdfaf0', 250, THEME.gold, 3);
-    label(bubble, emoji, 0, -2, wide ? 36 : 46);
+    const bubble = chat
+      ? rect(this.fx, bx, by, wide ? 156 : 184, wide ? 54 : 66, '#fdfaf0', 22, 250, THEME.gold, 3)
+      : circle(this.fx, bx, by, wide ? 32 : 40, '#fdfaf0', 250, THEME.gold, 3);
+    if (chat) label(bubble, emoji, 0, 0, wide ? 22 : 26, THEME.bgDeep, { bold: true });
+    else label(bubble, emoji, 0, -2, wide ? 36 : 46);
     bubble.setScale(0.2, 0.2, 1);
     const op = setOpacity(bubble, 255);
     tween(bubble)

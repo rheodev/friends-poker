@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   advanceStreet,
   applyHoldem,
+  bestFiveHoldem,
   compareHoldem,
   createDeck,
   createHoldem,
@@ -69,6 +70,21 @@ function mulberry32(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+describe('bestFiveHoldem', () => {
+  it.each([
+    ['wheel', 'As 9c 2h 3c 4d 5s', 'As 2h 3c 4d 5s'],
+    ['full house from two trips', '5s 9s 5h 9h 5d 9c Ac', '5s 9s 5h 9h 9c'],
+    ['board plays', '2c 7d Ts Js Qs Ks As', 'Ts Js Qs Ks As'],
+    ['tied straight keeps the board first', 'Ts Jh Qc Kd As Ah 2d', 'Ts Jh Qc Kd As'],
+    ['five cards', '2s 3h 4d 7c As', '2s 3h 4d 7c As'],
+  ])('%s', (_, input, expected) => {
+    const hand = Object.freeze(cards(input));
+    const best = bestFiveHoldem(hand);
+    expect(best).toEqual(cards(expected));
+    for (const card of best) expect(hand.includes(card)).toBe(true);
+  });
+});
 
 describe('holdem-evaluate', () => {
   it('encodes and decodes all 52 cards uniquely in 0..51', () => {

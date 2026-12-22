@@ -1,5 +1,5 @@
 import { Client, type Room } from '@colyseus/sdk';
-import { holdemOptions } from '@fgf/core';
+import { HOLDEM, holdemOptions } from '@fgf/core';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -251,4 +251,82 @@ describe('over the network', () => {
     }
     expect(statuses).toContain(429);
   }, 30_000);
+
+  it.each(['zjh', 'holdem'])('manages the lobby and replays in the same %s room', async (game) => {
+    const config = { game, totalHands: 5, baseStake: 5, turnSeconds: 10 };
+    for (const bad of [{ totalHands: 6 }, { baseStake: 3 }, { turnSeconds: 15 }]) {
+      expect((await api('/api/rooms', { ...config, ...bad }, tokens[0])).status).toBe(400);
+    }
+    const created = await api('/api/rooms', config, tokens[0]);
+    const id = created.body.roomId;
+    const a = await connect(tokens[0], id);
+    const b = await connect(tokens[1], id);
+    const c = await connect(tokens[2], id);
+    const state = () => view(a.room);
+    await until(() => state().players[2]);
+    expect(state()).toMatchObject(config);
+    b.room.send('transferHost', { seat: 1 });
+    b.room.send('kick', { seat: 2 });
+    b.room.send('chat', { id: 6 });
+    b.room.send('gift', { id: 0, targetSeat: 1 });
+    b.room.send('gift', { id: 0, targetSeat: 0, seat: 2 });
+    b.room.send('chat', { id: 5 });
+    b.room.send('chat', { id: 0 });
+    b.room.send('gift', { id: 2, targetSeat: 0 });
+    b.room.send('gift', { id: 2, targetSeat: 0 });
+    const errors = () => b.inbox.filter((m) => m.type === 'error').map((m) => m.payload.code);
+    await until(() => errors().length === 7);
+    expect(errors()).toEqual(['NOT_HOST', 'NOT_HOST', 'INVALID_ACTION', 'INVALID_TARGET',
+      'INVALID_ACTION', 'RATE_LIMITED', 'RATE_LIMITED']);
+    await until(() => a.inbox.length >= 2);
+    expect(a.inbox).toEqual([
+      { type: 'chat', payload: { seat: 1, id: 5 } },
+      { type: 'gift', payload: { seat: 1, id: 2, targetSeat: 0 } },
+    ]);
+    a.room.send('transferHost', { seat: 1 });
+    c.room.send('ready', { value: true });
+    await until(() => state().hostSeat === 1 && state().players[2].ready);
+    b.room.send('kick', { seat: 2 });
+    await until(() => errors().length === 8);
+    expect(errors().at(-1)).toBe('INVALID_ACTION');
+    c.room.send('ready', { value: false });
+    await until(() => !state().players[2].ready);
+    let disconnected = false;
+    c.room.onLeave(() => (disconnected = true));
+    b.room.send('kick', { seat: 2 });
+    await until(() => disconnected && !state().players[2]);
+    expect(c.inbox.at(-1)).toEqual({ type: 'kicked', payload: {} });
+
+    const original = Object.values<any>(state().players).map((p) => p.playerId);
+    for (let match = 1; match <= 2; match++) {
+      a.room.send('ready', { value: true });
+      await until(() => state().players[0].ready);
+      b.room.send('start', {});
+      await until(() => state().phase === 'BETTING');
+      const { deadline, serverTime, turnSeat, turnSeq } = state();
+      expect(deadline - serverTime).toBeGreaterThan(9500);
+      expect(deadline - serverTime).toBeLessThanOrEqual(10000);
+      b.room.send('end', {});
+      [a, b][turnSeat].room.send('fold', { turnSeq });
+      await until(() => state().phase === 'ENDED');
+      expect(state().handNo).toBe(1);
+      expect(Math.abs(state().players[0].score)).toBe(5);
+      if (game === 'holdem') expect(Math.abs(state().players[0].stack - HOLDEM.stack)).toBe(1);
+      expect(a.inbox.findLast((m) => m.type === 'settle')!.payload.deltas.map(
+        (d: any) => d.delta).sort()).toEqual([-5, 5]);
+      a.room.send('rematch', {});
+      await until(() => a.inbox.filter((m) => m.type === 'error').length === match);
+      b.room.send('rematch', {});
+      await until(() => state().phase === 'WAITING');
+      expect(a.inbox.at(-1)).toEqual({ type: 'rematch', payload: {} });
+      expect(state()).toMatchObject({ ...config, handNo: 0, hostSeat: 1, board: [] });
+      expect(Object.values<any>(state().players).map((p) => p.playerId)).toEqual(original);
+      for (const p of Object.values(state().players)) {
+        expect(p).toMatchObject({ ready: false, score: 0, stack: game === 'holdem' ? HOLDEM.stack : 0 });
+      }
+    }
+    expect(app.db.raw.prepare(`SELECT hand_no, sum(abs(delta)) points FROM hand
+      JOIN hand_score ON hand.id = hand_id WHERE room_id = ? GROUP BY hand_no ORDER BY hand_no`).all(id))
+      .toEqual([{ hand_no: 1, points: 10 }, { hand_no: 2, points: 10 }]);
+  });
 });

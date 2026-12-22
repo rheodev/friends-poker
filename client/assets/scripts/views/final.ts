@@ -6,7 +6,7 @@ import { button, circle, color, drawIcon, label, node, panel, ring, setOpacity, 
 
 const RANK_COLORS = ['#f0c451', '#c7d2d9', '#d28b52'];
 
-export function renderFinal(root: Node, ranking: RankEntry[], back: () => void) {
+export function renderFinal(root: Node, ranking: RankEntry[], back: () => void, rematch?: () => void) {
   const vp = getViewport();
   const wide = vp.landscape;
   drawParlourBackdrop(root);
@@ -80,7 +80,7 @@ export function renderFinal(root: Node, ranking: RankEntry[], back: () => void) 
       label(row, entry.nickname, nameX, wide ? 12 : 16, wide ? 24 : 30, THEME.text, {
         bold: true,
         align: 'left',
-        maxWidth: 320,
+        maxWidth: wide ? 320 : 224,
       });
       label(row, '本场大赢家', nameX, wide ? -15 : -20, wide ? 16 : 20, THEME.gold, {
         bold: true,
@@ -91,7 +91,7 @@ export function renderFinal(root: Node, ranking: RankEntry[], back: () => void) 
       label(row, entry.nickname, nameX, 0, wide ? 23 : 29, THEME.text, {
         bold: true,
         align: 'left',
-        maxWidth: 320,
+        maxWidth: wide ? 320 : 224,
       });
     }
 
@@ -101,7 +101,7 @@ export function renderFinal(root: Node, ranking: RankEntry[], back: () => void) 
     label(row, scoreStr, scoreX, 0, wide ? (isChamp ? 34 : 28) : isChamp ? 44 : 38, scoreColor, {
       bold: true,
       align: 'right',
-      maxWidth: 180,
+      maxWidth: wide ? 180 : 152,
     });
 
     const op = setOpacity(row, 0);
@@ -116,18 +116,31 @@ export function renderFinal(root: Node, ranking: RankEntry[], back: () => void) 
       .start();
   });
 
+  const action = {
+    y: wide ? -304 : -520,
+    width: wide ? 364 : 310,
+    height: wide ? 72 : 98,
+    radius: wide ? 18 : 22,
+    size: wide ? 27 : 31,
+  };
+  const x = wide ? 196 : 168;
   button(root, {
+    ...action,
     name: 'home',
     text: '返回大厅',
     hotkey: 'Enter',
-    x: 0,
-    y: wide ? -300 : -520,
-    width: wide ? 360 : 460,
-    height: wide ? 74 : 98,
-    radius: wide ? 18 : 22,
-    size: wide ? 28 : 36,
+    x: -x,
+    fill: THEME.secondary,
+    onClick: back,
+  });
+  button(root, {
+    ...action,
+    name: 'rematch',
+    text: rematch ? '原班人马再来一局' : '等待房主再开一局',
+    x,
     fill: THEME.primary,
     border: THEME.gold,
-    onClick: back,
+    enabled: !!rematch,
+    onClick: () => rematch?.(),
   });
 }

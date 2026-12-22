@@ -134,9 +134,11 @@ describe('settlement', () => {
     t.clock.advance(t.timings.settle);
     expect(t.state().phase).toBe('ENDED');
     expect(t.last('finalResult').ranking.map((r: any) => r.score)).toEqual([2, -1, -1]);
-    expect(t.log.ended).toBe(1);
-    t.clock.advance(t.timings.linger);
-    expect(t.log.closed).toBe(1);
+    t.clock.advance(t.timings.idleClose);
+    expect([t.log.ended, t.log.closed]).toEqual([0, 0]);
+    t.table.handle('p0', { type: 'rematch' });
+    expect(t.state()).toMatchObject({ phase: 'WAITING', handNo: 0, dealerSeat: -1 });
+    expect(t.state().players.map((p) => p.score)).toEqual([0, 0, 0]);
   });
 
   it('refuses to store deltas that do not sum to zero', () => {

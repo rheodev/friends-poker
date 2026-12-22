@@ -129,12 +129,17 @@ export class HoldemTable extends BaseTable<HoldemPlayCommand> {
     for (const { seat, delta } of message.deltas) {
       const member = this.members.get(seat)!;
       const before = this.preHandStacks.get(seat) ?? HOLDEM.stack;
-      this.stacks.set(member.playerId, savedOk ? before + delta : before);
+      this.stacks.set(member.playerId, savedOk ? before + delta / this.baseStake : before);
     }
   }
 
   protected hasActiveHandSeat(seat: number): boolean {
     return Boolean(this.hand?.players.some((p) => p.seat === seat));
+  }
+
+  protected resetMatch(): void {
+    this.stacks.clear();
+    this.preHandStacks.clear();
   }
 
   protected clearHand(): void {

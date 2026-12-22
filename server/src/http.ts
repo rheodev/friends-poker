@@ -18,11 +18,17 @@ const guestBody = z.object({
     .refine((s) => s.length > 0 && [...s].length <= 12 && !/\p{Cc}/u.test(s)),
   avatar: z.number().int().min(0).max(31),
 });
+const hands = z.union([z.literal(5), z.literal(10), z.literal(20)]);
 const roomBody = z.object({
   game: z.enum(['zjh', 'holdem']).default('zjh'),
-  hands: z.union([z.literal(10), z.literal(20)]),
-  rule235: z.boolean(),
-});
+  totalHands: hands.optional(),
+  hands: hands.optional(), // Legacy clients
+  baseStake: z.union([z.literal(1), z.literal(2), z.literal(5)]).default(1),
+  turnSeconds: z.union([z.literal(10), z.literal(20), z.literal(30)]).default(20),
+  rule235: z.boolean().default(false),
+}).refine(({ totalHands, hands }) =>
+  totalHands === undefined ? hands !== undefined : hands === undefined || hands === totalHands,
+);
 
 function rateLimit(perMinute: number) {
   let window = 0;
@@ -85,17 +91,23 @@ export function registerRoutes(
     const host = res.locals.player as PlayerRecord;
     const config = {
       game: body.data.game,
-      hands: body.data.hands,
+      totalHands: body.data.totalHands ?? body.data.hands!,
+      baseStake: body.data.baseStake,
+      turnSeconds: body.data.turnSeconds,
       rule235: body.data.game === 'holdem' ? false : body.data.rule235,
     };
     const room = await matchMaker.createRoom('game', { host, ...config });
+    // SAFETY: the local 'game' handler always assigns its public code during onCreate.
     const code = (matchMaker.getLocalRoomById(room.roomId) as unknown as { code: string }).code;
     res.json({ code, roomId: room.roomId });
   });
 
   app.get('/api/rooms/:code', rateLimit(limits.lookups), requirePlayer, (req, res) => {
     const found = db.findActiveRoom(String(req.params.code));
-    if (!found) return void res.status(404).json({ error: 'ROOM_NOT_FOUND' });
+    const room = found && matchMaker.getLocalRoomById(found.roomId);
+    if (!room || ('phase' in room.state && room.state.phase === 'ENDED')) {
+      return void res.status(404).json({ error: 'ROOM_NOT_FOUND' });
+    }
     res.json(found);
   });
 

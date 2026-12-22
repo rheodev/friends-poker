@@ -25,6 +25,7 @@ const MESSAGES: Record<string, string> = {
   UNAUTHORIZED: '登录已失效，请重试',
   RATE_LIMITED: '操作太频繁，请稍后再试',
   INVALID_ACTION: '请检查昵称和房号',
+  kicked: '房主已将你移出房间，已返回大厅',
   replaced: '已在其他页面打开',
   gone: '房间已结束',
   full: '房间已满',
@@ -41,6 +42,7 @@ export class App extends Component {
   private link: Link | null = null;
   private mode: 'lobby' | 'table' | 'final' = 'lobby';
   private lastRanking: RankEntry[] = [];
+  private isHost = false;
   private busy = false;
   private notice = '';
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -66,7 +68,10 @@ export class App extends Component {
     const editing = tag === 'INPUT' || tag === 'TEXTAREA';
 
     if (editing) {
-      if (event.key === 'Escape') (event.target as HTMLElement).blur();
+      if (event.key === 'Escape' || (event.key === 'Enter' && this.mode === 'table' && !event.isComposing)) {
+        event.preventDefault();
+        (event.target as HTMLElement).blur();
+      }
       if (event.key === 'Enter' && this.mode === 'lobby') {
         void this.enter(!/^\d{6}$/.test(this.form.code));
       }
@@ -74,6 +79,8 @@ export class App extends Component {
     }
 
     if (this.mode === 'table' && this.table) {
+      // A held hotkey must never count as a second confirmation.
+      if (event.repeat) return;
       if (this.table.handleKey(event.code, event.key)) {
         event.preventDefault();
       }
@@ -88,7 +95,7 @@ export class App extends Component {
 
     if (this.mode === 'final' && (event.key === 'Enter' || event.key === 'Escape')) {
       event.preventDefault();
-      this.showLobby();
+      if (!event.repeat) this.returnToLobby();
     }
   };
 
@@ -133,6 +140,12 @@ export class App extends Component {
     setRoomInUrl('');
   }
 
+  private returnToLobby(notice = '') {
+    this.leaveRoom();
+    this.form.code = '';
+    this.showLobby(notice);
+  }
+
   private showLobby(notice = this.notice) {
     this.clear();
     this.mode = 'lobby';
@@ -144,7 +157,7 @@ export class App extends Component {
     });
     if (notice) {
       const vp = getViewport();
-      const y = vp.landscape ? -312 : -580;
+      const y = vp.landscape ? -314 : -598;
       const pill = panel(this.banner, 0, y, Math.min(650, notice.length * 30 + 96), vp.landscape ? 58 : 72, {
         fill: '#2e1316',
         alpha: 245,
@@ -164,7 +177,12 @@ export class App extends Component {
     this.clear();
     this.mode = 'final';
     this.lastRanking = ranking;
-    renderFinal(this.screen, ranking, () => this.showLobby());
+    renderFinal(
+      this.screen,
+      ranking,
+      () => this.returnToLobby(),
+      this.isHost ? () => this.link?.send('rematch', {}) : undefined,
+    );
   }
 
   private showBannerStatus(text: string, yPortrait = 0, yLandscape = 0) {
@@ -191,7 +209,7 @@ export class App extends Component {
     if (!nickname) return this.showLobby('请输入昵称');
     if (!create && !/^\d{6}$/.test(this.form.code)) return this.showLobby('请输入 6 位房号');
     this.busy = true;
-    this.showBannerStatus(create ? '正在创建房间…' : '正在加入房间…', -580, -312);
+    this.showBannerStatus(create ? '正在创建房间…' : '正在加入房间…', -598, -314);
     try {
       const profile = await login(nickname, this.form.avatar);
       let { code } = this.form;
@@ -199,11 +217,7 @@ export class App extends Component {
       let game: GameType;
       if (create) {
         game = this.form.game;
-        ({ code, roomId } = await createRoom(
-          game,
-          this.form.hands,
-          game === 'holdem' ? false : this.form.rule235,
-        ));
+        ({ code, roomId } = await createRoom(this.form));
       } else {
         ({ roomId, game } = await findRoom(code));
       }
@@ -219,13 +233,12 @@ export class App extends Component {
     }
   }
 
-  private showTable(roomId: string, code: string, game: GameType, profile: Profile) {
+  private mountTable(game: GameType, profile: Profile) {
     this.clear();
     this.mode = 'table';
-    setRoomInUrl(code);
-    let finished = false;
+    this.lastRanking = [];
     const TableCtor = game === 'holdem' ? HoldemView : TableView;
-    const table = new TableCtor(this.screen, {
+    this.table = new TableCtor(this.screen, {
       playerId: profile.playerId,
       send: (type, payload) => this.link?.send(type, payload),
       invite: () => this.invite(),
@@ -234,36 +247,48 @@ export class App extends Component {
         this.showLobby();
       },
     });
-    this.table = table;
+  }
+
+  private showTable(roomId: string, code: string, game: GameType, profile: Profile) {
+    setRoomInUrl(code);
+    this.isHost = false;
+    this.mountTable(game, profile);
     this.showBannerStatus('正在进入牌桌…', 175, 42);
 
     this.link = new Link(roomId, {
       joined: () => {
         this.banner.destroyAllChildren();
-        table.resync();
+        this.table?.resync();
       },
       offline: () => {
-        this.showBannerStatus('网络波动，重新连接中…', 530, 250);
-      },
-      state: (state) => !finished && table.setState(state),
-      message: (type, payload) => {
-        if (type !== 'finalResult') {
-          if (!finished) table.message(type, payload);
+        if (this.mode === 'final') {
+          // Close after Link has scheduled its retry so close() can cancel it.
+          queueMicrotask(() => this.returnToLobby('连接已断开，已返回大厅'));
           return;
         }
-        finished = true;
-        this.leaveRoom();
-        this.form.code = '';
-        this.showFinal(payload.ranking);
+        this.showBannerStatus('网络波动，重新连接中…', 530, 250);
+      },
+      state: (state) => {
+        const host = state.players?.[state.hostSeat]?.playerId === profile.playerId;
+        if (host !== this.isHost) {
+          this.isHost = host;
+          if (this.mode === 'final') this.showFinal(this.lastRanking);
+        }
+        this.table?.setState(state);
+      },
+      message: (type, payload) => {
+        if (type === 'kicked') return this.returnToLobby(MESSAGES.kicked);
+        if (type === 'finalResult') return this.showFinal(payload.ranking);
+        if (type === 'rematch') {
+          // The next state belongs to the new match on this same connection.
+          this.mountTable(game, profile);
+          return;
+        }
+        this.table?.message(type, payload);
       },
       closed: (reason) => {
-        this.link = null;
-        if (reason === 'gone') {
-          setRoomInUrl('');
-          this.form.code = '';
-        }
         if (reason === 'unauthorized') forgetLogin();
-        this.showLobby(MESSAGES[reason]);
+        this.returnToLobby(MESSAGES[reason] ?? '连接已断开，已返回大厅');
       },
     });
   }

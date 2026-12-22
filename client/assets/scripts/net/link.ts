@@ -5,7 +5,10 @@ const REPLACED = 4100;
 const JOIN_TIMEOUT = 6000;
 const PING_EVERY = 4000;
 const PONG_TIMEOUT = 3000;
-const MESSAGES = ['hand', 'reveal', 'compareResult', 'compared', 'settle', 'finalResult', 'emoji', 'error'];
+const MESSAGES = [
+  'hand', 'reveal', 'compareResult', 'compared', 'settle', 'finalResult',
+  'emoji', 'chat', 'gift', 'rematch', 'kicked', 'error',
+];
 
 export interface LinkEvents {
   joined(): void;

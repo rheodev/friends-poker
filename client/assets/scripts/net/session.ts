@@ -65,8 +65,19 @@ export async function login(nickname: string, avatar: number): Promise<Profile> 
   return profile;
 }
 
-export const createRoom = (game: GameType, hands: number, rule235: boolean) =>
-  request('/api/rooms', { game, hands, rule235 }) as Promise<{ code: string; roomId: string }>;
+export interface RoomConfig {
+  game: GameType;
+  totalHands: 5 | 10 | 20;
+  baseStake: 1 | 2 | 5;
+  turnSeconds: 10 | 20 | 30;
+  rule235: boolean;
+}
+
+export const createRoom = ({ game, totalHands, baseStake, turnSeconds, rule235 }: RoomConfig) =>
+  request('/api/rooms', { game, totalHands, baseStake, turnSeconds, rule235: game === 'zjh' && rule235 }) as Promise<{
+    code: string;
+    roomId: string;
+  }>;
 
 export const findRoom = async (code: string): Promise<{ roomId: string; game: GameType }> => {
   const res = await request(`/api/rooms/${encodeURIComponent(code)}`);

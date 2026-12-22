@@ -4,6 +4,7 @@ import {
   nextSeat,
   type Card,
   type GameType,
+  type LobbyCommand,
   type Phase,
   type PlayerStatus,
   type PublicState,
@@ -21,8 +22,6 @@ export interface Timings {
   settle: number;
   reconnect: number;
   idleClose: number;
-  /** How long a finished room stays open to show the ranking. */
-  linger: number;
   emojiCooldown: number;
   /** Pause between end of betting street and dealing next community cards (Hold'em). */
   street?: number;
@@ -37,7 +36,6 @@ export const DEFAULT_TIMINGS: Timings = {
   settle: 8_000,
   reconnect: 60_000,
   idleClose: 600_000,
-  linger: 60_000,
   emojiCooldown: 2_000,
   street: 1_000,
   runout: 1_800,
@@ -50,6 +48,7 @@ export interface Clock {
 
 export interface TableHost {
   send(playerId: string, type: string, payload: unknown): void;
+  disconnect?(playerId: string): void;
   broadcast(type: string, payload: unknown): void;
   /** Public state may have changed. */
   changed(): void;
@@ -59,11 +58,7 @@ export interface TableHost {
   close(): void;
 }
 
-export type LobbyCommand =
-  | { type: 'ready'; value: boolean }
-  | { type: 'start' }
-  | { type: 'end' }
-  | { type: 'emoji'; id: number };
+export type { LobbyCommand };
 
 export interface Member {
   playerId: string;
@@ -77,7 +72,7 @@ export interface Member {
   played: boolean;
   /** Offline for longer than the reconnect window. */
   expired: boolean;
-  lastEmoji: number;
+  lastSent: Partial<Record<'emoji' | 'chat' | 'gift', number>>;
   grace?: { clear(): void };
 }
 
@@ -85,6 +80,8 @@ export interface BaseTableOptions {
   code: string;
   host: { playerId: string; nickname: string; avatar: number };
   totalHands: number;
+  baseStake?: number;
+  turnSeconds?: number;
   timings: Timings;
   clock: Clock;
   randomInt: RandomInt;
@@ -117,6 +114,10 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
   protected phase: Phase = 'WAITING';
   protected hostId: string;
   protected handNo = 0;
+  private priorHands = 0;
+  private readonly kicked = new Set<string>();
+  protected readonly baseStake: number;
+  private readonly turnMs: number;
   protected saved = true;
   protected settleMessage: SettleMessage | null = null;
   protected actions: unknown[] = [];
@@ -130,14 +131,18 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
 
   constructor(protected readonly options: BaseTableOptions) {
     this.hostId = options.host.playerId;
+    this.baseStake = options.baseStake ?? 1;
+    this.turnMs = options.turnSeconds === undefined ? options.timings.turn : options.turnSeconds * 1000;
     const host = this.seatMember(options.host, 0);
     this.startGrace(host);
     this.watchIdle();
   }
 
   join(player: { playerId: string; nickname: string; avatar: number }): void {
+    if (this.kicked.has(player.playerId)) throw new GameError('UNAUTHORIZED');
     let member = this.find(player.playerId);
     if (!member) {
+      if (this.phase === 'ENDED') throw new GameError('ROOM_NOT_FOUND');
       const seat = [...Array(MAX_SEATS).keys()].find((s) => !this.members.has(s));
       if (seat === undefined) throw new GameError('ROOM_FULL');
       member = this.seatMember(player, seat);
@@ -171,12 +176,52 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
 
   handle(playerId: string, command: LobbyCommand | TPlayCommand): void {
     const member = this.find(playerId);
-    if (!member) throw new GameError('INVALID_ACTION');
+    if (!member?.online || this.closed) throw new GameError('INVALID_ACTION');
 
-    switch (command.type) {
+    const lobby = command as LobbyCommand;
+    switch (lobby.type) {
+      case 'transferHost':
+      case 'kick': {
+        this.requireHost(member);
+        const target = this.members.get(lobby.seat);
+        if (!target || target === member) throw new GameError('INVALID_TARGET');
+        if (lobby.type === 'transferHost') {
+          if (!target.online) throw new GameError('INVALID_TARGET');
+          this.hostId = target.playerId;
+          member.ready = target.ready = false;
+        } else {
+          if (this.phase !== 'WAITING' || this.handNo || target.ready) {
+            throw new GameError('INVALID_ACTION');
+          }
+          target.grace?.clear();
+          this.kicked.add(target.playerId);
+          this.members.delete(target.seat);
+          this.options.io.send(target.playerId, 'kicked', {});
+          this.options.io.disconnect?.(target.playerId);
+        }
+        break;
+      }
+      case 'rematch':
+        this.requireHost(member);
+        if (this.phase !== 'ENDED') throw new GameError('INVALID_ACTION');
+        this.options.io.broadcast('rematch', {});
+        this.priorHands += this.handNo;
+        this.handNo = 0;
+        this.dealerSeat = -1;
+        this.endRequested = false;
+        this.settleMessage = null;
+        this.actions = [];
+        this.phase = 'WAITING';
+        this.resetMatch();
+        for (const m of this.members.values()) {
+          m.score = 0;
+          m.ready = m.played = false;
+          if (!m.online) this.startGrace(m);
+        }
+        break;
       case 'ready':
         if (this.phase !== 'WAITING' || this.handNo > 0) throw new GameError('INVALID_ACTION');
-        member.ready = (command as Extract<LobbyCommand, { type: 'ready' }>).value;
+        member.ready = lobby.value;
         break;
       case 'start': {
         this.requireHost(member);
@@ -194,15 +239,24 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
         this.endRequested = true;
         if (this.phase === 'WAITING') this.end();
         break;
+      case 'chat':
+      case 'gift':
       case 'emoji': {
+        const { type, id } = lobby;
+        const max = type === 'gift' ? 2 : type === 'chat' ? 5 : 31;
+        if (!Number.isInteger(id) || id < 0 || id > max) throw new GameError('INVALID_ACTION');
+        if (lobby.type === 'gift' &&
+            (lobby.targetSeat === member.seat || !this.members.get(lobby.targetSeat)?.online)) {
+          throw new GameError('INVALID_TARGET');
+        }
         const now = this.options.clock.now();
-        if (now - member.lastEmoji < this.options.timings.emojiCooldown) {
+        if (now - (member.lastSent[type] ?? -Infinity) < this.options.timings.emojiCooldown) {
           throw new GameError('RATE_LIMITED');
         }
-        member.lastEmoji = now;
-        this.options.io.broadcast('emoji', {
-          seat: member.seat,
-          id: (command as Extract<LobbyCommand, { type: 'emoji' }>).id,
+        member.lastSent[type] = now;
+        this.options.io.broadcast(type, {
+          seat: member.seat, id,
+          ...(lobby.type === 'gift' && { targetSeat: lobby.targetSeat }),
         });
         return;
       }
@@ -222,6 +276,8 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
       hostSeat: this.find(this.hostId)?.seat ?? -1,
       handNo: this.handNo,
       totalHands: this.options.totalHands,
+      baseStake: this.baseStake,
+      turnSeconds: this.turnMs / 1000,
       rule235: game.rule235,
       dealerSeat: this.dealerSeat,
       turnSeat: this.phase === 'BETTING' ? game.turnSeat : -1,
@@ -268,6 +324,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
   protected abstract onTimeout(): void;
   protected abstract hasActiveHandSeat(seat: number): boolean;
   protected abstract clearHand(): void;
+  protected abstract resetMatch(): void;
   protected abstract gamePublicFields(): GamePublicFields;
   protected abstract playerPublicFields(member: Member): PlayerPublicFields;
 
@@ -285,7 +342,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
       score: 0,
       played: false,
       expired: false,
-      lastEmoji: -Infinity,
+      lastSent: {},
     };
     this.members.set(seat, member);
     return member;
@@ -365,11 +422,13 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
     seats: number[];
     deltas: Record<number, number>;
   }): { savedOk: boolean; deltas: Record<number, number> } {
-    let deltas = params.deltas;
+    // Bets and stacks are chips; only scored and persisted deltas are points.
+    let deltas = Object.fromEntries(params.seats.map((s) => [s, params.deltas[s] * this.baseStake]));
     let savedOk = true;
     try {
       this.options.io.saveHand({
-        handNo: this.handNo,
+        // The same database room spans rematches; hand numbers must stay unique.
+        handNo: this.priorHands + this.handNo,
         dealerSeat: params.dealerSeat,
         pot: params.pot,
         cards: params.cards,
@@ -390,11 +449,11 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
 
   protected startTurn() {
     this.timer?.clear();
-    this.deadline = this.options.clock.now() + this.options.timings.turn;
+    this.deadline = this.options.clock.now() + this.turnMs;
     this.timer = this.options.clock.setTimeout(() => {
       this.onTimeout();
       this.options.io.changed();
-    }, this.options.timings.turn);
+    }, this.turnMs);
   }
 
   protected settle(savedOk = true) {
@@ -427,9 +486,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
     this.timer?.clear();
     this.phase = 'ENDED';
     this.clearHand();
-    this.options.io.ended();
     this.options.io.changed();
     this.options.io.broadcast('finalResult', { ranking: this.ranking() });
-    this.timer = this.options.clock.setTimeout(() => this.close(), this.options.timings.linger);
   }
 }

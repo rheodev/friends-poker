@@ -1,16 +1,13 @@
-import { Graphics, Node, tween, Vec3 } from 'cc';
-import { loadGame, loadProfile, roomInUrl, saveGame } from '../net/session';
+import { Graphics, Node, tween } from 'cc';
+import { loadGame, loadProfile, roomInUrl, saveGame, type RoomConfig } from '../net/session';
 import type { GameType } from '../shared/protocol';
 import { getViewport } from '../widgets/layout';
 import { AVATARS, avatar, card, drawParlourBackdrop } from '../widgets/pieces';
 import { button, circle, color, drawIcon, input, label, node, onTap, panel, ring, THEME } from '../widgets/ui';
 
-export interface LobbyForm {
-  game: GameType;
+export interface LobbyForm extends RoomConfig {
   nickname: string;
   avatar: number;
-  hands: 10 | 20;
-  rule235: boolean;
   code: string;
 }
 
@@ -74,7 +71,9 @@ export function initialForm(): LobbyForm {
     game: loadGame(),
     nickname: profile?.nickname ?? randomNickname(),
     avatar: profile?.avatar ?? Math.floor(Math.random() * AVATARS.length),
-    hands: 10,
+    totalHands: 10,
+    baseStake: 1,
+    turnSeconds: 20,
     rule235: false,
     code: roomInUrl(),
   };
@@ -84,7 +83,7 @@ function drawHeroCrest(root: Node, y: number, compact: boolean, game: GameType) 
   const crest = node(root, 0, y);
   const cw = compact ? 42 : 52;
   const fanX = compact ? 48 : 58;
-  const fanY = compact ? 26 : 34;
+  const fanY = compact ? 42 : 46;
 
   if (game === 'holdem') {
     card(crest, -fanX * 0.55, fanY + 4, cw + 2, { suit: 0, rank: 14 }, 12);
@@ -95,7 +94,7 @@ function drawHeroCrest(root: Node, y: number, compact: boolean, game: GameType) 
     card(crest, fanX, fanY, cw, { suit: 3, rank: 14 }, -16);
   }
 
-  const titleY = compact ? -24 : -28;
+  const titleY = compact ? -24 : -42;
   const wingOuter = compact ? 290 : 250;
   const wingInner = game === 'holdem' ? (compact ? 140 : 155) : compact ? 115 : 125;
   const g = node(crest, 0, titleY).addComponent(Graphics);
@@ -116,14 +115,97 @@ function drawHeroCrest(root: Node, y: number, compact: boolean, game: GameType) 
   const titleSize = compact ? 46 : 56;
   label(crest, title, 0, titleY - 3, titleSize, '#04120d', { bold: true });
   label(crest, title, 0, titleY, titleSize, THEME.goldBright, { bold: true });
-  label(crest, subtitle, 0, compact ? -62 : -78, compact ? 19 : 22, THEME.muted);
+  label(crest, subtitle, 0, titleY - (compact ? 38 : 50), compact ? 19 : 22, THEME.muted);
 }
 
-export function renderLobby(
-  root: Node,
-  form: LobbyForm,
-  actions: { redraw(): void; create(): void; join(): void },
-) {
+interface LobbyActions {
+  redraw(): void;
+  create(): void;
+  join(): void;
+}
+
+function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: boolean) {
+  const box = panel(root, wide ? 280 : 0, wide ? 10 : -160, wide ? 520 : 650, wide ? 360 : 440, {
+    fill: THEME.panel,
+    alpha: 235,
+    radius: wide ? 24 : 26,
+    border: THEME.border,
+  });
+  const width = wide ? 452 : 584;
+  const height = wide ? 44 : 56;
+  const size = wide ? 20 : 25;
+  const top = wide ? 144 : 176;
+  const zjh = form.game === 'zjh';
+  const hint = !zjh ? '德州扑克 · 2–6 人局' : form.rule235
+    ? '杂色 235 胜豹子，输给其他牌型'
+    : '豹子 > 同花顺 > 金花 > 顺子 > 对子 > 单张';
+  label(box, hint, -width / 2, top, wide ? 16 : 20, THEME.muted, {
+    align: 'left', maxWidth: width - (wide ? 116 : 152),
+  });
+  if (zjh) {
+    button(box, {
+      name: 'rule235', text: form.rule235 ? '235 开' : '235 关',
+      x: wide ? 174 : 224, y: top, width: wide ? 104 : 136, height, radius: 13, size,
+      fill: form.rule235 ? THEME.amber : THEME.panelSoft,
+      border: form.rule235 ? THEME.goldBright : THEME.border,
+      onClick: () => {
+        form.rule235 = !form.rule235;
+        actions.redraw();
+      },
+    });
+  }
+
+  (['zjh', 'holdem'] as const).forEach((game, i) => {
+    const active = game === form.game;
+    button(box, {
+      name: i ? 'gameHoldem' : 'gameZjh', text: i ? '德州扑克' : '炸金花',
+      x: (i ? 1 : -1) * (width + 12) / 4, y: wide ? 90 : 110,
+      width: (width - 12) / 2, height, radius: 14, size,
+      fill: active ? THEME.amber : THEME.panelSoft,
+      border: active ? THEME.goldBright : THEME.border,
+      textFill: active ? THEME.bgDeep : THEME.muted,
+      onClick: () => {
+        if (active) return;
+        form.game = game;
+        saveGame(game);
+        actions.redraw();
+      },
+    });
+  });
+
+  const step = wide ? 120 : 152;
+  function row<K extends 'totalHands' | 'baseStake' | 'turnSeconds'>(
+    key: K, title: string, values: LobbyForm[K][], y: number, unit: string,
+  ) {
+    label(box, title, -width / 2, y, size, THEME.text, { align: 'left', maxWidth: width - 3 * step });
+    values.forEach((value, i) => {
+      const active = form[key] === value;
+      button(box, {
+        name: `${key === 'totalHands' ? 'hands' : key}${value}`, text: `${value}${unit}`,
+        x: width / 2 - (2.5 - i) * step + 6, y, width: step - 12, height, radius: 13, size,
+        fill: active ? THEME.secondary : THEME.panelSoft,
+        border: active ? THEME.gold : THEME.border,
+        textFill: active ? THEME.text : THEME.muted,
+        onClick: () => {
+          if (active) return;
+          form[key] = value;
+          actions.redraw();
+        },
+      });
+    });
+  }
+  row('totalHands', '局数', [5, 10, 20], wide ? 36 : 44, ' 局');
+  row('baseStake', '底分', [1, 2, 5], wide ? -16 : -20, ' 分');
+  row('turnSeconds', '行动限时', [10, 20, 30], wide ? -68 : -84, ' 秒');
+  button(box, {
+    name: 'create', text: '创建房间', hotkey: 'Enter',
+    x: 0, y: wide ? -132 : -160, width, height: wide ? 60 : 72,
+    radius: 18, size: wide ? 28 : 34, fill: THEME.primary, border: THEME.gold,
+    onClick: actions.create,
+  });
+}
+
+export function renderLobby(root: Node, form: LobbyForm, actions: LobbyActions) {
   const vp = getViewport();
   drawParlourBackdrop(root);
 
@@ -133,9 +215,9 @@ export function renderLobby(
   }
 
   // Portrait H5 layout (750 x 1334)
-  drawHeroCrest(root, 548, false, form.game);
+  drawHeroCrest(root, 530, false, form.game);
 
-  const profileCard = panel(root, 0, 268, 650, 312, {
+  const profileCard = panel(root, 0, 236, 650, 312, {
     fill: THEME.panel,
     alpha: 235,
     radius: 26,
@@ -210,146 +292,20 @@ export function renderLobby(
     });
   });
 
-  const isHoldem = form.game === 'holdem';
-  const createCard = panel(root, 0, -118, 650, 396, {
+  renderCreate(root, form, actions, false);
+
+  const joinCard = panel(root, 0, -470, 650, 148, {
     fill: THEME.panel,
     alpha: 235,
     radius: 26,
     border: THEME.border,
   });
-
-  label(createCard, '创建好友房', -290, 158, 25, THEME.goldBright, { bold: true, align: 'left', maxWidth: 240 });
-  label(createCard, '2–6 人局', 290, 158, 21, THEME.muted, { align: 'right', maxWidth: 160 });
-
-  // Game mode toggle at top of Create Room card
-  (
-    [
-      ['zjh', '炸金花', -150],
-      ['holdem', '德州扑克', 150],
-    ] as const
-  ).forEach(([mode, text, gx]) => {
-    const active = form.game === mode;
-    button(createCard, {
-      name: mode === 'zjh' ? 'gameZjh' : 'gameHoldem',
-      text,
-      x: gx,
-      y: 94,
-      width: 284,
-      height: 64,
-      radius: 15,
-      size: 26,
-      fill: active ? THEME.amber : THEME.panelSoft,
-      border: active ? THEME.goldBright : THEME.border,
-      textFill: active ? THEME.text : THEME.muted,
-      onClick: () => {
-        if (form.game === mode) return;
-        form.game = mode;
-        saveGame(mode);
-        actions.redraw();
-      },
-    });
-  });
-
-  if (isHoldem) {
-    ([10, 20] as const).forEach((hands, i) => {
-      const active = form.hands === hands;
-      button(createCard, {
-        name: `hands${hands}`,
-        text: `${hands} 局`,
-        x: i === 0 ? -150 : 150,
-        y: 6,
-        width: 284,
-        height: 76,
-        radius: 16,
-        size: 28,
-        fill: active ? THEME.secondary : THEME.panelSoft,
-        border: active ? THEME.gold : THEME.border,
-        textFill: active ? THEME.text : THEME.muted,
-        onClick: () => {
-          form.hands = hands;
-          actions.redraw();
-        },
-      });
-    });
-  } else {
-    ([10, 20] as const).forEach((hands, i) => {
-      const active = form.hands === hands;
-      button(createCard, {
-        name: `hands${hands}`,
-        text: `${hands} 局`,
-        x: -206 + i * 194,
-        y: 12,
-        width: 178,
-        height: 72,
-        radius: 16,
-        size: 27,
-        fill: active ? THEME.secondary : THEME.panelSoft,
-        border: active ? THEME.gold : THEME.border,
-        textFill: active ? THEME.text : THEME.muted,
-        onClick: () => {
-          form.hands = hands;
-          actions.redraw();
-        },
-      });
-    });
-
-    button(createCard, {
-      name: 'rule235',
-      text: form.rule235 ? '235 开' : '235 关',
-      x: 194,
-      y: 12,
-      width: 194,
-      height: 72,
-      radius: 16,
-      size: 26,
-      fill: form.rule235 ? THEME.amber : THEME.panelSoft,
-      border: form.rule235 ? THEME.goldBright : THEME.border,
-      textFill: form.rule235 ? THEME.text : THEME.muted,
-      onClick: () => {
-        form.rule235 = !form.rule235;
-        actions.redraw();
-      },
-    });
-
-    const ruleHint = form.rule235
-      ? '已开启 235：不同花色 2-3-5 可赢豹子，对其他牌型为最小单张'
-      : '标准规则：豹子 > 同花顺 > 金花 > 顺子 > 对子 > 单张';
-    label(createCard, ruleHint, 0, -48, 20, form.rule235 ? THEME.gold : THEME.muted, { maxWidth: 590 });
-  }
-
-  const createBtn = button(createCard, {
-    name: 'create',
-    text: '创建房间',
-    x: 0,
-    y: -124,
-    width: 584,
-    height: 92,
-    radius: 20,
-    size: 35,
-    fill: THEME.primary,
-    border: THEME.gold,
-    onClick: actions.create,
-  });
-  tween(createBtn)
-    .repeatForever(
-      tween(createBtn)
-        .to(1.8, { scale: new Vec3(1.015, 1.015, 1) }, { easing: 'sineInOut' })
-        .to(1.8, { scale: new Vec3(1, 1, 1) }, { easing: 'sineInOut' }),
-    )
-    .start();
-
-  const joinCard = panel(root, 0, -432, 650, 174, {
-    fill: THEME.panel,
-    alpha: 235,
-    radius: 26,
-    border: THEME.border,
-  });
-  label(joinCard, '加入已有房间', -290, 46, 25, THEME.text, { bold: true, align: 'left', maxWidth: 260 });
+  label(joinCard, '加入已有房间', -290, 44, 25, THEME.text, { bold: true, align: 'left', maxWidth: 260 });
 
   const code = input(joinCard, {
     name: 'code',
     value: form.code,
-    placeholder: '输入或粘贴房号',
+    placeholder: '输入或粘贴 6 位房号',
     x: -102,
     y: -26,
     width: 380,
@@ -378,11 +334,7 @@ export function renderLobby(
 }
 
 /** PC Web Landscape two-column parlour lobby (1280 x 720). */
-function renderLandscapeLobby(
-  root: Node,
-  form: LobbyForm,
-  actions: { redraw(): void; create(): void; join(): void },
-) {
+function renderLandscapeLobby(root: Node, form: LobbyForm, actions: LobbyActions) {
   drawHeroCrest(root, 268, true, form.game);
 
   // Left Card: Player Profile & Avatar Grid
@@ -467,151 +419,21 @@ function renderLandscapeLobby(
     });
   });
 
-  // Right Column Top: Create Room Card
-  const isHoldem = form.game === 'holdem';
-  const createCard = panel(root, 280, 40, 520, 300, {
+  renderCreate(root, form, actions, true);
+
+  const joinCard = panel(root, 280, -228, 520, 92, {
     fill: THEME.panel,
     alpha: 238,
     radius: 24,
     border: THEME.border,
   });
-
-  label(createCard, '创建好友房', -224, 118, 22, THEME.goldBright, { bold: true, align: 'left', maxWidth: 220 });
-  label(createCard, '2–6 人私房对局', 224, 118, 18, THEME.muted, { align: 'right', maxWidth: 180 });
-
-  (
-    [
-      ['zjh', '炸金花', -116],
-      ['holdem', '德州扑克', 116],
-    ] as const
-  ).forEach(([mode, text, gx]) => {
-    const active = form.game === mode;
-    button(createCard, {
-      name: mode === 'zjh' ? 'gameZjh' : 'gameHoldem',
-      text,
-      x: gx,
-      y: 66,
-      width: 220,
-      height: 50,
-      radius: 13,
-      size: 21,
-      fill: active ? THEME.amber : THEME.panelSoft,
-      border: active ? THEME.goldBright : THEME.border,
-      textFill: active ? THEME.text : THEME.muted,
-      onClick: () => {
-        if (form.game === mode) return;
-        form.game = mode;
-        saveGame(mode);
-        actions.redraw();
-      },
-    });
-  });
-
-  if (isHoldem) {
-    ([10, 20] as const).forEach((hands, i) => {
-      const active = form.hands === hands;
-      button(createCard, {
-        name: `hands${hands}`,
-        text: `${hands} 局`,
-        x: i === 0 ? -116 : 116,
-        y: -2,
-        width: 220,
-        height: 58,
-        radius: 14,
-        size: 24,
-        fill: active ? THEME.secondary : THEME.panelSoft,
-        border: active ? THEME.gold : THEME.border,
-        textFill: active ? THEME.text : THEME.muted,
-        onClick: () => {
-          form.hands = hands;
-          actions.redraw();
-        },
-      });
-    });
-  } else {
-    ([10, 20] as const).forEach((hands, i) => {
-      const active = form.hands === hands;
-      button(createCard, {
-        name: `hands${hands}`,
-        text: `${hands} 局`,
-        x: -156 + i * 150,
-        y: 4,
-        width: 138,
-        height: 54,
-        radius: 14,
-        size: 23,
-        fill: active ? THEME.secondary : THEME.panelSoft,
-        border: active ? THEME.gold : THEME.border,
-        textFill: active ? THEME.text : THEME.muted,
-        onClick: () => {
-          form.hands = hands;
-          actions.redraw();
-        },
-      });
-    });
-
-    button(createCard, {
-      name: 'rule235',
-      text: form.rule235 ? '235 开' : '235 关',
-      x: 152,
-      y: 4,
-      width: 148,
-      height: 54,
-      radius: 14,
-      size: 22,
-      fill: form.rule235 ? THEME.amber : THEME.panelSoft,
-      border: form.rule235 ? THEME.goldBright : THEME.border,
-      textFill: form.rule235 ? THEME.text : THEME.muted,
-      onClick: () => {
-        form.rule235 = !form.rule235;
-        actions.redraw();
-      },
-    });
-
-    const ruleHint = form.rule235
-      ? '已开启 235：不同花色 2-3-5 专克豹子，对其余牌型最小'
-      : '标准规则：豹子 > 同花顺 > 金花 > 顺子 > 对子 > 单张';
-    label(createCard, ruleHint, 0, -40, 16, form.rule235 ? THEME.gold : THEME.muted, { maxWidth: 468 });
-  }
-
-  const createBtn = button(createCard, {
-    name: 'create',
-    text: '创建房间',
-    hotkey: 'Enter',
-    x: 0,
-    y: -96,
-    width: 452,
-    height: 68,
-    radius: 18,
-    size: 29,
-    fill: THEME.primary,
-    border: THEME.gold,
-    onClick: actions.create,
-  });
-  tween(createBtn)
-    .repeatForever(
-      tween(createBtn)
-        .to(1.8, { scale: new Vec3(1.012, 1.012, 1) }, { easing: 'sineInOut' })
-        .to(1.8, { scale: new Vec3(1, 1, 1) }, { easing: 'sineInOut' }),
-    )
-    .start();
-
-  // Right Column Bottom: Join Room Card
-  const joinCard = panel(root, 280, -198, 520, 152, {
-    fill: THEME.panel,
-    alpha: 238,
-    radius: 24,
-    border: THEME.border,
-  });
-  label(joinCard, '加入已有房间', -224, 42, 22, THEME.text, { bold: true, align: 'left', maxWidth: 220 });
-  label(joinCard, '输入 6 位数字房号', 224, 42, 17, THEME.muted, { align: 'right', maxWidth: 180 });
 
   const code = input(joinCard, {
     name: 'code',
     value: form.code,
     placeholder: '输入或粘贴 6 位房号',
     x: -82,
-    y: -22,
+    y: 0,
     width: 288,
     height: 64,
     fontSize: 24,
@@ -627,7 +449,7 @@ function renderLandscapeLobby(
     name: 'join',
     text: '加入房间',
     x: 150,
-    y: -22,
+    y: 0,
     width: 154,
     height: 64,
     radius: 16,

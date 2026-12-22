@@ -17,6 +17,13 @@ export type Action =
   | { type: 'fold' };
 
 export type GameType = 'zjh' | 'holdem';
+export type LobbyCommand =
+  | { type: 'ready'; value: boolean }
+  | { type: 'start' | 'end' | 'rematch' }
+  | { type: 'transferHost' | 'kick'; seat: number }
+  | { type: 'emoji' | 'chat'; id: number }
+  | { type: 'gift'; id: number; targetSeat: number };
+
 export type Phase = 'WAITING' | 'DEALING' | 'BETTING' | 'COMPARING' | 'SETTLING' | 'ENDED';
 export type PlayerStatus = 'spectating' | 'active' | 'folded' | 'lost' | 'allin';
 
@@ -74,6 +81,8 @@ export interface PublicState {
   hostSeat: number;
   handNo: number;
   totalHands: number;
+  baseStake: number;
+  turnSeconds: number;
   rule235: boolean;
   dealerSeat: number;
   turnSeat: number;

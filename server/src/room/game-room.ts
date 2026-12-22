@@ -1,5 +1,5 @@
 import { Room, ServerError, type AuthContext, type Client } from '@colyseus/core';
-import { GameError, type GameType } from '@fgf/core';
+import { GameError, MAX_SEATS, type GameType } from '@fgf/core';
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 import { authenticate } from '../auth';
@@ -13,7 +13,13 @@ import { Table } from './table';
 export const REPLACED = 4100;
 
 const turnSeq = z.number().int().nonnegative();
+const seat = z.number().int().min(0).lt(MAX_SEATS);
 const COMMON_COMMANDS = {
+  transferHost: z.strictObject({ seat }),
+  kick: z.strictObject({ seat }),
+  rematch: z.strictObject({}),
+  chat: z.strictObject({ id: z.number().int().min(0).max(5) }),
+  gift: z.strictObject({ id: z.number().int().min(0).max(2), targetSeat: seat }),
   ready: z.strictObject({ value: z.boolean() }),
   start: z.strictObject({}),
   end: z.strictObject({}),
@@ -53,7 +59,9 @@ export interface RoomDeps {
 export interface CreateOptions {
   host: PlayerRecord;
   game?: GameType;
-  hands: number;
+  totalHands: number;
+  baseStake: number;
+  turnSeconds: number;
   rule235: boolean;
 }
 
@@ -74,23 +82,28 @@ export function createGameRoom(deps: RoomDeps) {
       return player;
     }
 
-    onCreate({ host, game = 'zjh', hands, rule235 }: CreateOptions) {
+    onCreate({ host, game = 'zjh', totalHands, baseStake, turnSeconds, rule235 }: CreateOptions) {
       const normalized235 = game === 'holdem' ? false : rule235;
       this.code = deps.db.createRoom(this.roomId, host.id, {
         game,
-        hands,
+        totalHands,
+        baseStake,
+        turnSeconds,
         rule235: normalized235,
       });
       const baseOptions = {
         code: this.code,
         host: { playerId: host.id, nickname: host.nickname, avatar: host.avatar },
-        totalHands: hands,
+        totalHands,
+        baseStake,
+        turnSeconds,
         timings: deps.timings,
         clock,
         randomInt,
         io: {
           send: (playerId: string, type: string, payload: unknown) =>
             this.clientOf(playerId)?.send(type, payload),
+          disconnect: (playerId: string) => this.clientOf(playerId)?.leave(4101),
           broadcast: (type: string, payload: unknown) => this.broadcast(type, payload),
           changed: () => this.table && syncState(this.state, this.table.publicState()),
           saveHand: (hand: import('../db/index').HandRecord) => deps.db.saveHand(this.roomId, hand),
@@ -107,6 +120,7 @@ export function createGameRoom(deps: RoomDeps) {
       const commands = game === 'holdem' ? HOLDEM_COMMANDS : ZJH_COMMANDS;
       for (const [type, shape] of Object.entries(commands)) {
         this.onMessage(type, (client, payload) => {
+          if (this.clientOf(client.auth.id) !== client) return;
           const parsed = shape.safeParse(payload ?? {});
           if (!parsed.success) return client.send('error', { code: 'INVALID_ACTION' });
           try {

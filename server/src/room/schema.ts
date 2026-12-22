@@ -28,6 +28,8 @@ export const RoomState = schema(
     hostSeat: t.int8(),
     handNo: t.uint8(),
     totalHands: t.uint8(),
+    baseStake: t.uint8(),
+    turnSeconds: t.uint8(),
     rule235: t.boolean(),
     dealerSeat: t.int8(),
     turnSeat: t.int8(),
