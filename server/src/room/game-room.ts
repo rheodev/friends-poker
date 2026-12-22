@@ -1,26 +1,38 @@
 import { Room, ServerError, type AuthContext, type Client } from '@colyseus/core';
-import { GameError } from '@fgf/core';
+import { GameError, type GameType } from '@fgf/core';
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 import { authenticate } from '../auth';
 import type { Db, PlayerRecord } from '../db/index';
+import type { BaseTable, Clock, Timings } from './base-table';
+import { HoldemTable } from './holdem-table';
 import { RoomState, syncState } from './schema';
-import { Table, type Clock, type Command, type Timings } from './table';
+import { Table } from './table';
 
 /** Close code for a connection replaced by the same player in another page. */
 export const REPLACED = 4100;
 
 const turnSeq = z.number().int().nonnegative();
-const COMMANDS = {
+const COMMON_COMMANDS = {
   ready: z.strictObject({ value: z.boolean() }),
   start: z.strictObject({}),
   end: z.strictObject({}),
+  emoji: z.strictObject({ id: z.number().int().min(0).max(31) }),
+};
+const ZJH_COMMANDS: Record<string, z.ZodTypeAny> = {
+  ...COMMON_COMMANDS,
   look: z.strictObject({}),
   call: z.strictObject({ turnSeq }),
   raise: z.strictObject({ turnSeq, level: z.number().int() }),
   compare: z.strictObject({ turnSeq, targetSeat: z.number().int() }),
   fold: z.strictObject({ turnSeq }),
-  emoji: z.strictObject({ id: z.number().int().min(0).max(31) }),
+};
+const HOLDEM_COMMANDS: Record<string, z.ZodTypeAny> = {
+  ...COMMON_COMMANDS,
+  check: z.strictObject({ turnSeq }),
+  call: z.strictObject({ turnSeq }),
+  raise: z.strictObject({ turnSeq, amount: z.number().int() }),
+  fold: z.strictObject({ turnSeq }),
 };
 
 const clock: Clock = {
@@ -40,6 +52,7 @@ export interface RoomDeps {
 
 export interface CreateOptions {
   host: PlayerRecord;
+  game?: GameType;
   hands: number;
   rule235: boolean;
 }
@@ -50,7 +63,7 @@ export function createGameRoom(deps: RoomDeps) {
     autoDispose = false;
     maxMessagesPerSecond = deps.maxMessagesPerSecond;
     code = '';
-    private table!: Table;
+    private table!: BaseTable<any>;
 
     static async onAuth(token: string, _options: unknown, context: AuthContext) {
       const origin = context.headers.get('origin');
@@ -61,33 +74,43 @@ export function createGameRoom(deps: RoomDeps) {
       return player;
     }
 
-    onCreate({ host, hands, rule235 }: CreateOptions) {
-      this.code = deps.db.createRoom(this.roomId, host.id, { hands, rule235 });
-      this.table = new Table({
+    onCreate({ host, game = 'zjh', hands, rule235 }: CreateOptions) {
+      const normalized235 = game === 'holdem' ? false : rule235;
+      this.code = deps.db.createRoom(this.roomId, host.id, {
+        game,
+        hands,
+        rule235: normalized235,
+      });
+      const baseOptions = {
         code: this.code,
         host: { playerId: host.id, nickname: host.nickname, avatar: host.avatar },
         totalHands: hands,
-        rule235,
         timings: deps.timings,
         clock,
         randomInt,
         io: {
-          send: (playerId, type, payload) => this.clientOf(playerId)?.send(type, payload),
-          broadcast: (type, payload) => this.broadcast(type, payload),
+          send: (playerId: string, type: string, payload: unknown) =>
+            this.clientOf(playerId)?.send(type, payload),
+          broadcast: (type: string, payload: unknown) => this.broadcast(type, payload),
           changed: () => this.table && syncState(this.state, this.table.publicState()),
-          saveHand: (hand) => deps.db.saveHand(this.roomId, hand),
+          saveHand: (hand: import('../db/index').HandRecord) => deps.db.saveHand(this.roomId, hand),
           ended: () => deps.db.endRoom(this.roomId),
           close: () => void this.disconnect(),
         },
-      });
+      };
+      this.table =
+        game === 'holdem'
+          ? new HoldemTable(baseOptions)
+          : new Table({ ...baseOptions, rule235: normalized235 });
       syncState(this.state, this.table.publicState());
 
-      for (const [type, shape] of Object.entries(COMMANDS)) {
+      const commands = game === 'holdem' ? HOLDEM_COMMANDS : ZJH_COMMANDS;
+      for (const [type, shape] of Object.entries(commands)) {
         this.onMessage(type, (client, payload) => {
           const parsed = shape.safeParse(payload ?? {});
           if (!parsed.success) return client.send('error', { code: 'INVALID_ACTION' });
           try {
-            this.table.handle(client.auth.id, { type, ...parsed.data } as Command);
+            this.table.handle(client.auth.id, { type, ...(parsed.data as object) });
           } catch (error) {
             if (!(error instanceof GameError)) throw error;
             client.send('error', { code: error.code });

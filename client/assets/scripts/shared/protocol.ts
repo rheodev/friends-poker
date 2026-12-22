@@ -16,8 +16,17 @@ export type Action =
   | { type: 'compare'; targetSeat: number }
   | { type: 'fold' };
 
+export type GameType = 'zjh' | 'holdem';
 export type Phase = 'WAITING' | 'DEALING' | 'BETTING' | 'COMPARING' | 'SETTLING' | 'ENDED';
-export type PlayerStatus = 'spectating' | 'active' | 'folded' | 'lost';
+export type PlayerStatus = 'spectating' | 'active' | 'folded' | 'lost' | 'allin';
+
+export function encodeCard(card: Card): number {
+  return card.suit * 13 + card.rank - 2;
+}
+
+export function decodeCard(code: number): Card {
+  return { suit: Math.floor(code / 13) as Suit, rank: ((code % 13) + 2) as Rank };
+}
 
 export type ErrorCode =
   | 'UNAUTHORIZED'
@@ -28,6 +37,7 @@ export type ErrorCode =
   | 'NOT_YOUR_TURN'
   | 'STALE_ACTION'
   | 'INVALID_LEVEL'
+  | 'INVALID_AMOUNT'
   | 'INVALID_TARGET'
   | 'COMPARE_TOO_EARLY'
   | 'INVALID_ACTION'
@@ -52,10 +62,14 @@ export interface PublicPlayer {
   status: PlayerStatus;
   bet: number;
   score: number;
+  stack: number;
+  streetBet: number;
+  acted: boolean;
 }
 
 export interface PublicState {
   code: string;
+  game: GameType;
   phase: Phase;
   hostSeat: number;
   handNo: number;
@@ -69,14 +83,18 @@ export interface PublicState {
   round: number;
   level: number;
   pot: number;
+  board: number[];
+  currentBet: number;
+  minRaise: number;
   players: PublicPlayer[];
 }
 
 export interface SettleMessage {
   winners: number[];
   pot: number;
+  pots?: { amount: number; winners: number[] }[];
   deltas: { seat: number; delta: number }[];
-  hands: { seat: number; cards: HandCards }[];
+  hands: { seat: number; cards: Card[] }[];
 }
 
 export interface RankEntry {

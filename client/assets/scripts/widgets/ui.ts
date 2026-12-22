@@ -2,6 +2,7 @@ import {
   BlockInputEvents,
   Color,
   EditBox,
+  EventTouch,
   Graphics,
   Label,
   Node,
@@ -672,4 +673,107 @@ export function input(
   edit.string = options.value;
   onTap(background, () => edit.focus(), { scale: false, silent: true });
   return edit;
+}
+
+export interface SliderOptions {
+  name?: string;
+  x: number;
+  y: number;
+  width: number;
+  height?: number;
+  min: number;
+  max: number;
+  value: number;
+  onChange: (value: number) => void;
+}
+
+export interface SliderHandle {
+  node: Node;
+  setValue(value: number): void;
+}
+
+/** Interactive horizontal slider supporting both mouse and touch dragging. */
+export function slider(parent: Node, options: SliderOptions): SliderHandle {
+  const { name = 'slider', x, y, width, height = 56, min, max, onChange } = options;
+  const knobR = height >= 52 ? 19 : 16;
+  const trackW = Math.max(40, width - knobR * 2);
+  const trackH = 10;
+  const holder = node(parent, x, y, width, height, `btn:${name}`);
+  const trackG = node(holder, 0, 0, width, height).addComponent(Graphics);
+  const knob = node(holder, 0, 0, knobR * 2 + 8, knobR * 2 + 8);
+  const knobG = knob.addComponent(Graphics);
+
+  knobG.fillColor = color('#000000', 110);
+  knobG.circle(0, -3, knobR + 1);
+  knobG.fill();
+  knobG.fillColor = color(THEME.goldBright);
+  knobG.circle(0, 0, knobR);
+  knobG.fill();
+  knobG.fillColor = color(THEME.primary);
+  knobG.circle(0, 0, knobR * 0.56);
+  knobG.fill();
+  knobG.strokeColor = color('#fff7dc', 235);
+  knobG.lineWidth = 2.5;
+  knobG.circle(0, 0, knobR - 1.2);
+  knobG.stroke();
+
+  let current = Math.max(min, Math.min(max, Math.round(options.value)));
+
+  const draw = () => {
+    const ratio = max <= min ? 1 : (current - min) / (max - min);
+    const fillW = trackW * ratio;
+    trackG.clear();
+    trackG.fillColor = color(THEME.bgDeep, 240);
+    trackG.roundRect(-trackW / 2, -trackH / 2, trackW, trackH, trackH / 2);
+    trackG.fill();
+    trackG.strokeColor = color(THEME.border, 200);
+    trackG.lineWidth = 1.5;
+    trackG.roundRect(-trackW / 2, -trackH / 2, trackW, trackH, trackH / 2);
+    trackG.stroke();
+
+    if (fillW > 2) {
+      trackG.fillColor = color(THEME.gold, 245);
+      trackG.roundRect(-trackW / 2, -trackH / 2, fillW, trackH, trackH / 2);
+      trackG.fill();
+    }
+    knob.setPosition(-trackW / 2 + fillW, 0);
+  };
+
+  const applyTouch = (event: EventTouch) => {
+    event.propagationStopped = true;
+    const uiPos = event.getUILocation();
+    const local = holder.getComponent(UITransform)!.convertToNodeSpaceAR(new Vec3(uiPos.x, uiPos.y, 0));
+    const ratio = Math.max(0, Math.min(1, (local.x + trackW / 2) / trackW));
+    const next = max <= min ? min : Math.round(min + ratio * (max - min));
+    if (next !== current) {
+      current = next;
+      draw();
+      onChange(current);
+    }
+  };
+
+  holder.on(Node.EventType.TOUCH_START, (event: EventTouch) => {
+    sfx.unlock();
+    applyTouch(event);
+  });
+  holder.on(Node.EventType.TOUCH_MOVE, (event: EventTouch) => applyTouch(event));
+  holder.on(Node.EventType.TOUCH_END, (event: EventTouch) => {
+    event.propagationStopped = true;
+  });
+  holder.on(Node.EventType.MOUSE_ENTER, () => {
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.style.cursor = 'pointer';
+    }
+  });
+  holder.on(Node.EventType.MOUSE_LEAVE, () => resetCursor());
+
+  draw();
+  return {
+    node: holder,
+    setValue(value: number) {
+      const clamped = Math.max(min, Math.min(max, Math.round(value)));
+      current = clamped;
+      draw();
+    },
+  };
 }

@@ -1,6 +1,7 @@
 import { Graphics, Node, tween, Vec3 } from 'cc';
 import { CATEGORY, evaluate, is235 } from '../shared/evaluate';
-import type { Card, HandCards } from '../shared/protocol';
+import { evaluateHoldem, HOLDEM_CATEGORY } from '../shared/holdem-evaluate';
+import { decodeCard, type Card, type HandCards } from '../shared/protocol';
 import { getViewport } from './layout';
 import { color, label, node, setOpacity, THEME } from './ui';
 
@@ -48,6 +49,35 @@ export function handRankInfo(cards: Card[], rule235 = false): { text: string; ti
       return { text: '对子', tier: 'mid' };
     default:
       return { text: '单张', tier: 'low' };
+  }
+}
+
+export function decodeBoard(codes: readonly number[]): Card[] {
+  return codes.map(decodeCard);
+}
+
+export function holdemRankInfo(cards: readonly Card[]): { text: string; tier: HandTier } {
+  if (cards.length < 5) return { text: '', tier: 'low' };
+  const { category, ranks } = evaluateHoldem(cards);
+  switch (category) {
+    case HOLDEM_CATEGORY.STRAIGHT_FLUSH:
+      return { text: ranks[0] === 14 ? '皇家同花顺' : '同花顺', tier: 'epic' };
+    case HOLDEM_CATEGORY.QUADS:
+      return { text: '四条', tier: 'epic' };
+    case HOLDEM_CATEGORY.FULL_HOUSE:
+      return { text: '葫芦', tier: 'epic' };
+    case HOLDEM_CATEGORY.FLUSH:
+      return { text: '同花', tier: 'high' };
+    case HOLDEM_CATEGORY.STRAIGHT:
+      return { text: '顺子', tier: 'high' };
+    case HOLDEM_CATEGORY.TRIPS:
+      return { text: '三条', tier: 'high' };
+    case HOLDEM_CATEGORY.TWO_PAIR:
+      return { text: '两对', tier: 'mid' };
+    case HOLDEM_CATEGORY.PAIR:
+      return { text: '一对', tier: 'mid' };
+    default:
+      return { text: '高牌', tier: 'low' };
   }
 }
 

@@ -18,7 +18,11 @@ const guestBody = z.object({
     .refine((s) => s.length > 0 && [...s].length <= 12 && !/\p{Cc}/u.test(s)),
   avatar: z.number().int().min(0).max(31),
 });
-const roomBody = z.object({ hands: z.union([z.literal(10), z.literal(20)]), rule235: z.boolean() });
+const roomBody = z.object({
+  game: z.enum(['zjh', 'holdem']).default('zjh'),
+  hands: z.union([z.literal(10), z.literal(20)]),
+  rule235: z.boolean(),
+});
 
 function rateLimit(perMinute: number) {
   let window = 0;
@@ -79,15 +83,20 @@ export function registerRoutes(
     const body = roomBody.safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: 'INVALID_ACTION' });
     const host = res.locals.player as PlayerRecord;
-    const room = await matchMaker.createRoom('game', { host, ...body.data });
+    const config = {
+      game: body.data.game,
+      hands: body.data.hands,
+      rule235: body.data.game === 'holdem' ? false : body.data.rule235,
+    };
+    const room = await matchMaker.createRoom('game', { host, ...config });
     const code = (matchMaker.getLocalRoomById(room.roomId) as unknown as { code: string }).code;
     res.json({ code, roomId: room.roomId });
   });
 
   app.get('/api/rooms/:code', rateLimit(limits.lookups), requirePlayer, (req, res) => {
-    const roomId = db.findActiveRoom(String(req.params.code));
-    if (!roomId) return void res.status(404).json({ error: 'ROOM_NOT_FOUND' });
-    res.json({ roomId });
+    const found = db.findActiveRoom(String(req.params.code));
+    if (!found) return void res.status(404).json({ error: 'ROOM_NOT_FOUND' });
+    res.json(found);
   });
 
   app.use((error: { status?: number }, _req: Request, res: Response, _next: NextFunction) => {

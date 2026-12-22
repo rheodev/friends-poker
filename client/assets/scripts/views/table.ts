@@ -26,26 +26,27 @@ const ERRORS: Partial<Record<ErrorCode, string>> = {
   NOT_READY: '还有玩家未准备',
   NOT_YOUR_TURN: '还没轮到你',
   INVALID_LEVEL: '不能加到这一档',
+  INVALID_AMOUNT: '下注金额无效',
   INVALID_TARGET: '不能和他比牌',
   COMPARE_TOO_EARLY: '第 2 轮起才能比牌',
   RATE_LIMITED: '操作太快了',
 };
 
-type SeatSide = 'self' | 'left' | 'top' | 'right';
-interface SeatSlot {
+export type SeatSide = 'self' | 'left' | 'top' | 'right';
+export interface SeatSlot {
   x: number;
   y: number;
   side: SeatSide;
 }
 
-const PORTRAIT_SELF: SeatSlot = { x: -260, y: -442, side: 'self' };
-const LANDSCAPE_SELF: SeatSlot = { x: -456, y: -214, side: 'self' };
+export const PORTRAIT_SELF: SeatSlot = { x: -260, y: -442, side: 'self' };
+export const LANDSCAPE_SELF: SeatSlot = { x: -456, y: -214, side: 'self' };
 
 /**
  * Dynamic opponent formations indexed by opponent count (1..5),
  * always preserving clockwise seating order from the viewer.
  */
-const PORTRAIT_OPPONENTS: Record<number, SeatSlot[]> = {
+export const PORTRAIT_OPPONENTS: Record<number, SeatSlot[]> = {
   1: [{ x: 0, y: 472, side: 'top' }],
   2: [
     { x: -268, y: 316, side: 'left' },
@@ -71,7 +72,7 @@ const PORTRAIT_OPPONENTS: Record<number, SeatSlot[]> = {
   ],
 };
 
-const LANDSCAPE_OPPONENTS: Record<number, SeatSlot[]> = {
+export const LANDSCAPE_OPPONENTS: Record<number, SeatSlot[]> = {
   1: [{ x: 0, y: 246, side: 'top' }],
   2: [
     { x: -410, y: 186, side: 'left' },
@@ -97,7 +98,7 @@ const LANDSCAPE_OPPONENTS: Record<number, SeatSlot[]> = {
   ],
 };
 
-const DEAL_STEP = 0.11;
+export const DEAL_STEP = 0.11;
 
 export interface TableActions {
   playerId: string;
@@ -119,43 +120,43 @@ interface HandRecord {
   myDelta: number;
 }
 
-type BubbleTone = 'call' | 'raise' | 'gold' | 'muted';
+export type BubbleTone = 'call' | 'raise' | 'gold' | 'muted';
 
 export class TableView {
-  private readonly bg: Node;
-  private readonly stage: Node;
-  private readonly hand: Node;
-  private readonly fx: Node;
-  private readonly menuLayer: Node;
-  private readonly overlay: Node;
-  private readonly toasts: Node;
+  protected readonly bg: Node;
+  protected readonly stage: Node;
+  protected readonly hand: Node;
+  protected readonly fx: Node;
+  protected readonly menuLayer: Node;
+  protected readonly overlay: Node;
+  protected readonly toasts: Node;
 
-  private state: any = null;
-  private cards: Card[] | null = null;
-  private settle: (SettleMessage & { handNo: number }) | null = null;
+  protected state: any = null;
+  protected cards: Card[] | null = null;
+  protected settle: (SettleMessage & { handNo: number }) | null = null;
   private duelCards: { seat: number; cards: Card[] }[] = [];
-  private menu: '' | 'raise' | 'compare' | 'emoji' | 'settings' | 'history' = '';
-  private showRules = false;
-  private leaveConfirm = false;
-  private foldConfirmUntil = 0;
-  private emojiCooldownUntil = 0;
-  private settleEndsAt = 0;
-  private history: HandRecord[] = [];
-  private clockOffset = 0;
+  protected menu: '' | 'raise' | 'compare' | 'emoji' | 'settings' | 'history' = '';
+  protected showRules = false;
+  protected leaveConfirm = false;
+  protected foldConfirmUntil = 0;
+  protected emojiCooldownUntil = 0;
+  protected settleEndsAt = 0;
+  protected history: HandRecord[] = [];
+  protected clockOffset = 0;
 
-  private countdown: Graphics | null = null;
-  private countdownLabel: Label | null = null;
-  private countdownIsMe = false;
-  private settleStatusLabel: Label | null = null;
-  private emojiCooldownLabel: Label | null = null;
-  private lastTickSecond = -1;
-  private potNode: Node | null = null;
-  private drawn = '';
-  private drawnHand = '';
+  protected countdown: Graphics | null = null;
+  protected countdownLabel: Label | null = null;
+  protected countdownIsMe = false;
+  protected settleStatusLabel: Label | null = null;
+  protected emojiCooldownLabel: Label | null = null;
+  protected lastTickSecond = -1;
+  protected potNode: Node | null = null;
+  protected drawn = '';
+  protected drawnHand = '';
 
   constructor(
-    root: Node,
-    private readonly actions: TableActions,
+    protected readonly root: Node,
+    protected readonly actions: TableActions,
   ) {
     this.bg = node(root, 0, 0, 0, 0, 'layer-bg');
     drawPokerTable(this.bg);
@@ -207,9 +208,7 @@ export class TableView {
       this.clockOffset = state.serverTime - Date.now();
     }
     if (previous && previous.handNo !== state.handNo) {
-      this.cards = null;
-      this.settle = null;
-      this.foldConfirmUntil = 0;
+      this.onHandChanged(state.handNo);
     }
     if (state.phase === 'SETTLING' && previous?.phase !== 'SETTLING') {
       this.settleEndsAt = Date.now() + 8000;
@@ -221,11 +220,25 @@ export class TableView {
       this.foldConfirmUntil = 0;
       this.lastTickSecond = -1;
     }
+    this.onStateChanged(previous, state);
     this.render();
     if (previous) this.animate(previous, state);
   }
 
+  protected onHandChanged(_handNo: number) {
+    this.cards = null;
+    this.settle = null;
+    this.foldConfirmUntil = 0;
+  }
+
+  protected onStateChanged(_previous: any, _state: any) {}
+
+  protected onGameMessage(_type: string, _payload: any): boolean {
+    return false;
+  }
+
   message(type: string, payload: any) {
+    if (this.onGameMessage(type, payload)) return;
     switch (type) {
       case 'hand':
         this.cards = payload.cards;
@@ -293,6 +306,20 @@ export class TableView {
       return false;
     }
 
+    const lower = key.toLowerCase();
+    if (lower === 'e') {
+      if (Date.now() < this.emojiCooldownUntil) return true;
+      sfx.unlock();
+      sfx.play('tap');
+      this.setMenu('emoji');
+      return true;
+    }
+
+    return this.handleGameKey(code, key, me);
+  }
+
+  protected handleGameKey(code: string, key: string, me: any): boolean {
+    const { phase, turnSeat, round, level } = this.state;
     if (this.menu === 'raise' && ['1', '2', '3'].includes(key)) {
       const levels = LEVELS.filter((l) => l > level);
       const chosen = levels[Number(key) - 1];
@@ -306,14 +333,6 @@ export class TableView {
 
     const myTurn = phase === 'BETTING' && turnSeat === me.seat;
     const lower = key.toLowerCase();
-
-    if (lower === 'e') {
-      if (Date.now() < this.emojiCooldownUntil) return true;
-      sfx.unlock();
-      sfx.play('tap');
-      this.setMenu('emoji');
-      return true;
-    }
     if ((lower === 'l' || lower === 'k') && phase === 'BETTING' && me.status === 'active' && !me.looked) {
       sfx.unlock();
       this.actions.send('look');
@@ -441,28 +460,36 @@ export class TableView {
     }
   }
 
-  private isWide(): boolean {
+  protected isWide(): boolean {
     return getViewport().landscape;
   }
 
-  private potPos(): [number, number] {
+  protected potPos(): [number, number] {
     return this.isWide() ? [0, 50] : [0, 192];
   }
 
-  private handY(): number {
+  protected handY(): number {
     return this.isWide() ? -168 : -246;
   }
 
-  private me() {
+  protected cardsPerPlayer(): number {
+    return 3;
+  }
+
+  protected opponentSlots(count: number, wide: boolean): SeatSlot[] {
+    return (wide ? LANDSCAPE_OPPONENTS : PORTRAIT_OPPONENTS)[count];
+  }
+
+  protected me() {
     return this.players().find((p) => p.playerId === this.actions.playerId);
   }
 
-  private players(): any[] {
+  protected players(): any[] {
     return Object.values(this.state?.players ?? {});
   }
 
   /** Computes balanced clockwise seat coordinates adapted to the active player count. */
-  private slot(seat: number): SeatSlot {
+  protected slot(seat: number): SeatSlot {
     const wide = this.isWide();
     const selfSlot = wide ? LANDSCAPE_SELF : PORTRAIT_SELF;
     const me = this.me();
@@ -474,18 +501,17 @@ export class TableView {
       .sort((a, b) => ((a.seat - mySeat + MAX_SEATS) % MAX_SEATS) - ((b.seat - mySeat + MAX_SEATS) % MAX_SEATS));
     const index = opponents.findIndex((p) => p.seat === seat);
     const count = Math.min(5, Math.max(1, opponents.length));
-    const table = wide ? LANDSCAPE_OPPONENTS : PORTRAIT_OPPONENTS;
-    const list = table[count];
+    const list = this.opponentSlots(count, wide);
     if (index >= 0 && index < list.length) return list[index];
     return list[0];
   }
 
-  private position(seat: number): [number, number] {
+  protected position(seat: number): [number, number] {
     const s = this.slot(seat);
     return [s.x, s.y];
   }
 
-  private setMenu(menu: TableView['menu']) {
+  protected setMenu(menu: TableView['menu']) {
     this.menu = this.menu === menu ? '' : menu;
     if (this.menu !== 'settings') {
       this.showRules = false;
@@ -512,7 +538,7 @@ export class TableView {
     this.play('fold');
   }
 
-  private recordHand(payload: SettleMessage) {
+  protected recordHand(payload: SettleMessage) {
     const handNo = this.state?.handNo ?? 0;
     if (!handNo || this.history.some((h) => h.handNo === handNo)) return;
     const players = this.players();
@@ -530,7 +556,11 @@ export class TableView {
     if (this.history.length > 20) this.history.pop();
   }
 
-  private render() {
+  protected extraRenderKey(): unknown[] {
+    return [];
+  }
+
+  protected render() {
     if (!this.state) return;
     const { serverTime, ...visible } = this.state;
     const vp = getViewport();
@@ -548,6 +578,7 @@ export class TableView {
       this.history.length,
       this.cards,
       sfx.enabled,
+      ...this.extraRenderKey(),
     ]);
     if (key === this.drawn) return;
     this.drawn = key;
@@ -790,6 +821,11 @@ export class TableView {
       maxWidth: 146,
     });
 
+    this.renderCenterExtra(potX, potY, wide);
+  }
+
+  protected renderCenterExtra(potX: number, potY: number, wide: boolean) {
+    const { phase, handNo, totalHands, round, level } = this.state;
     let subText = `第 ${round} 轮  ·  单注 ${level}`;
     let subBorder = THEME.border;
     let subColor = THEME.text;
@@ -874,37 +910,14 @@ export class TableView {
       this.countdownLabel = label(timerPill, '', 0, 0, wide ? 16 : 19, THEME.goldBright, { bold: true });
     }
 
-    if (!player.online) {
-      badge(seat, '离线', 0, 0, {
-        fill: '#222a27',
-        textFill: THEME.muted,
-        border: THEME.muted,
-        size: wide ? 16 : 20,
-        height: wide ? 26 : 32,
-      });
-    } else if (player.status === 'lost') {
-      badge(seat, '比牌负', 0, 0, {
-        fill: '#471518',
-        textFill: THEME.coral,
-        border: THEME.coral,
-        size: wide ? 15 : 18,
-        height: wide ? 25 : 30,
-      });
-    } else if (player.status === 'folded') {
-      badge(seat, '已弃牌', 0, 0, {
-        fill: '#212b28',
-        textFill: THEME.muted,
-        border: THEME.border,
-        size: wide ? 15 : 18,
-        height: wide ? 25 : 30,
-      });
-    } else if (player.status === 'spectating' && phase !== 'WAITING') {
-      badge(seat, '旁观', 0, 0, {
-        fill: '#192b24',
-        textFill: THEME.muted,
-        border: THEME.border,
-        size: wide ? 15 : 18,
-        height: wide ? 25 : 30,
+    const statusBadge = this.seatStatusBadge(player, wide);
+    if (statusBadge) {
+      badge(seat, statusBadge.text, 0, statusBadge.y ?? 0, {
+        fill: statusBadge.fill,
+        textFill: statusBadge.textFill,
+        border: statusBadge.border,
+        size: statusBadge.size,
+        height: statusBadge.height,
       });
     }
 
@@ -929,8 +942,7 @@ export class TableView {
       });
     }
 
-    const scoreStr = player.score > 0 ? `+${player.score}` : String(player.score);
-    const scoreColor = player.score > 0 ? THEME.goldBright : player.score < 0 ? THEME.coral : THEME.text;
+    const { text: plateSub, color: plateSubColor } = this.seatScoreText(player, isMe);
 
     if (isMe) {
       const plateW = wide ? 164 : 178;
@@ -948,7 +960,7 @@ export class TableView {
         align: 'left',
         maxWidth: plateW - 28,
       });
-      label(plate, `积分 ${scoreStr}`, -plateW / 2 + 16, wide ? -14 : -17, wide ? 19 : 22, scoreColor, {
+      label(plate, plateSub, -plateW / 2 + 16, wide ? -14 : -17, wide ? 19 : 22, plateSubColor, {
         bold: true,
         align: 'left',
         maxWidth: plateW - 28,
@@ -968,33 +980,15 @@ export class TableView {
         bold: true,
         maxWidth: plateW - 14,
       });
-      label(plate, scoreStr, 0, wide ? -11 : -13, wide ? 18 : 21, scoreColor, {
+      label(plate, plateSub, 0, wide ? -11 : -13, wide ? 18 : 21, plateSubColor, {
         bold: true,
         maxWidth: plateW - 14,
       });
     }
 
-    if (player.bet > 0 && phase !== 'WAITING') {
-      let betPos: [number, number];
-      if (wide) {
-        betPos =
-          side === 'self'
-            ? [456, 138]
-            : side === 'left'
-              ? [116, -38]
-              : side === 'right'
-                ? [-116, -38]
-                : [-96, -2];
-      } else {
-        betPos =
-          side === 'self'
-            ? [260, 332]
-            : side === 'left'
-              ? [94, -62]
-              : side === 'right'
-                ? [-94, -62]
-                : [-108, -6];
-      }
+    const betShown = this.seatBetAmount(player);
+    if (betShown > 0 && phase !== 'WAITING') {
+      const betPos = this.seatBetPos(side, wide);
       const betPill = rect(
         seat,
         betPos[0],
@@ -1009,41 +1003,13 @@ export class TableView {
         190,
       );
       chip(betPill, wide ? -20 : -22, 0, wide ? 8.5 : 10, THEME.gold);
-      label(betPill, String(player.bet), wide ? 9 : 10, 0, wide ? 18 : 21, THEME.goldBright, {
+      label(betPill, String(betShown), wide ? 9 : 10, 0, wide ? 18 : 21, THEME.goldBright, {
         bold: true,
         maxWidth: 44,
       });
     }
 
-    const shown = this.settle?.hands.find((h) => h.seat === player.seat);
-    if (!isMe && shown) {
-      const cx = side === 'left' ? (wide ? 104 : 102) : side === 'right' ? (wide ? -104 : -102) : 0;
-      const cy = side === 'top' ? (wide ? -108 : -136) : !wide && Math.abs(y - 170) < 30 ? 64 : 4;
-      const cw = wide ? 42 : 46;
-      shown.cards.forEach((c, i) => card(seat, cx + (i - 1) * (wide ? 34 : 36), cy, cw, c, (1 - i) * 5));
-      const rank = handRankInfo(shown.cards, this.state.rule235);
-      badge(seat, rank.text, cx, cy - (wide ? 36 : 40), {
-        fill: rank.tier === 'epic' ? '#6e1d19' : THEME.panel,
-        textFill: rank.tier === 'low' ? THEME.muted : THEME.goldBright,
-        border: rank.tier === 'epic' ? THEME.gold : THEME.border,
-        size: wide ? 15 : 18,
-        height: wide ? 24 : 28,
-      });
-    } else if (!isMe && player.status === 'active' && phase !== 'DEALING' && phase !== 'WAITING') {
-      const cx = side === 'left' ? (wide ? 74 : 78) : side === 'right' ? (wide ? -74 : -78) : wide ? 76 : 88;
-      const cy = side === 'top' ? -2 : 4;
-      [0, 1, 2].forEach((i) => card(seat, cx + (i - 1) * (wide ? 12 : 13), cy, wide ? 26 : 29, undefined, (1 - i) * 8));
-      if (player.looked) {
-        badge(seat, '已看', cx, cy - (wide ? 24 : 27), {
-          fill: '#47300d',
-          textFill: THEME.goldBright,
-          border: THEME.gold,
-          size: wide ? 14 : 16,
-          width: wide ? 50 : 56,
-          height: wide ? 21 : 24,
-        });
-      }
-    }
+    this.renderSeatCards(seat, player, isMe, side, y, wide);
 
     const delta = this.settle?.deltas.find((d) => d.seat === player.seat)?.delta;
     if (delta !== undefined && phase !== 'WAITING') {
@@ -1089,7 +1055,117 @@ export class TableView {
     }
   }
 
-  private renderHand() {
+  protected seatStatusBadge(
+    player: any,
+    wide: boolean,
+  ): { text: string; fill: string; textFill: string; border: string; size: number; height: number; y?: number } | null {
+    const { phase } = this.state;
+    if (!player.online) {
+      return {
+        text: '离线',
+        fill: '#222a27',
+        textFill: THEME.muted,
+        border: THEME.muted,
+        size: wide ? 16 : 20,
+        height: wide ? 26 : 32,
+      };
+    }
+    if (player.status === 'lost') {
+      return {
+        text: '比牌负',
+        fill: '#471518',
+        textFill: THEME.coral,
+        border: THEME.coral,
+        size: wide ? 15 : 18,
+        height: wide ? 25 : 30,
+      };
+    }
+    if (player.status === 'folded') {
+      return {
+        text: '已弃牌',
+        fill: '#212b28',
+        textFill: THEME.muted,
+        border: THEME.border,
+        size: wide ? 15 : 18,
+        height: wide ? 25 : 30,
+      };
+    }
+    if (player.status === 'spectating' && phase !== 'WAITING') {
+      return {
+        text: '旁观',
+        fill: '#192b24',
+        textFill: THEME.muted,
+        border: THEME.border,
+        size: wide ? 15 : 18,
+        height: wide ? 25 : 30,
+      };
+    }
+    return null;
+  }
+
+  protected seatScoreText(player: any, isMe: boolean): { text: string; color: string } {
+    const scoreStr = player.score > 0 ? `+${player.score}` : String(player.score);
+    const scoreColor = player.score > 0 ? THEME.goldBright : player.score < 0 ? THEME.coral : THEME.text;
+    return { text: isMe ? `积分 ${scoreStr}` : scoreStr, color: scoreColor };
+  }
+
+  protected seatBetAmount(player: any): number {
+    return player.bet;
+  }
+
+  protected seatBetPos(side: SeatSide, wide: boolean): [number, number] {
+    if (wide) {
+      return side === 'self'
+        ? [456, 138]
+        : side === 'left'
+          ? [116, -38]
+          : side === 'right'
+            ? [-116, -38]
+            : [-96, -2];
+    }
+    return side === 'self'
+      ? [260, 332]
+      : side === 'left'
+        ? [94, -62]
+        : side === 'right'
+          ? [-94, -62]
+          : [-108, -6];
+  }
+
+  protected renderSeatCards(seat: Node, player: any, isMe: boolean, side: SeatSide, y: number, wide: boolean) {
+    const { phase } = this.state;
+    const shown = this.settle?.hands.find((h) => h.seat === player.seat);
+    if (!isMe && shown) {
+      const cx = side === 'left' ? (wide ? 104 : 102) : side === 'right' ? (wide ? -104 : -102) : 0;
+      const cy = side === 'top' ? (wide ? -108 : -136) : !wide && Math.abs(y - 170) < 30 ? 64 : 4;
+      const cw = wide ? 42 : 46;
+      shown.cards.forEach((c, i) => card(seat, cx + (i - 1) * (wide ? 34 : 36), cy, cw, c, (1 - i) * 5));
+      const rank = handRankInfo(shown.cards, this.state.rule235);
+      badge(seat, rank.text, cx, cy - (wide ? 36 : 40), {
+        fill: rank.tier === 'epic' ? '#6e1d19' : THEME.panel,
+        textFill: rank.tier === 'low' ? THEME.muted : THEME.goldBright,
+        border: rank.tier === 'epic' ? THEME.gold : THEME.border,
+        size: wide ? 15 : 18,
+        height: wide ? 24 : 28,
+      });
+    } else if (!isMe && player.status === 'active' && phase !== 'DEALING' && phase !== 'WAITING') {
+      const cx = side === 'left' ? (wide ? 74 : 78) : side === 'right' ? (wide ? -74 : -78) : wide ? 76 : 88;
+      const cy = side === 'top' ? -2 : 4;
+      [0, 1, 2].forEach((i) => card(seat, cx + (i - 1) * (wide ? 12 : 13), cy, wide ? 26 : 29, undefined, (1 - i) * 8));
+      if (player.looked) {
+        badge(seat, '已看', cx, cy - (wide ? 24 : 27), {
+          fill: '#47300d',
+          textFill: THEME.goldBright,
+          border: THEME.gold,
+          size: wide ? 14 : 16,
+          width: wide ? 50 : 56,
+          height: wide ? 21 : 24,
+        });
+      }
+    }
+  }
+
+  protected renderHand() {
     const wide = this.isWide();
     const hy = this.handY();
     const me = this.me();
@@ -1214,7 +1290,7 @@ export class TableView {
       .map((p) => p.seat);
   }
 
-  private play(type: string, payload: object = {}) {
+  protected play(type: string, payload: object = {}) {
     this.menu = '';
     this.foldConfirmUntil = 0;
     if (type === 'fold') sfx.play('fold');
@@ -1306,6 +1382,11 @@ export class TableView {
       return;
     }
 
+    this.renderActionBar(dock, me, myTurn, wide, dockW);
+  }
+
+  protected renderActionBar(dock: Node, me: any, myTurn: boolean, wide: boolean, dockW: number) {
+    const { phase, turnSeat, round, level } = this.state;
     const turnPlayer = this.players().find((p) => p.seat === turnSeat);
     let statusText = '';
     let statusColor = THEME.muted;
@@ -1437,68 +1518,7 @@ export class TableView {
   private renderMenu() {
     const wide = this.isWide();
     const me = this.me();
-
-    if (this.menu === 'compare') {
-      const banner = panel(this.menuLayer, 0, wide ? -214 : -442, wide ? 500 : 540, wide ? 54 : 68, {
-        fill: '#471719',
-        alpha: 248,
-        radius: 28,
-        border: THEME.coral,
-        borderAlpha: 235,
-      });
-      label(banner, '请点击高亮对手发起比牌', wide ? -56 : -62, 0, wide ? 20 : 24, THEME.goldBright, { bold: true });
-      button(banner, {
-        name: 'cancelCompare',
-        text: '取消',
-        hotkey: 'Esc',
-        x: wide ? 182 : 196,
-        y: 0,
-        width: wide ? 104 : 108,
-        height: wide ? 38 : 46,
-        radius: 14,
-        size: wide ? 18 : 22,
-        fill: THEME.panelSoft,
-        border: THEME.border,
-        onClick: () => this.setMenu(''),
-      });
-    }
-
-    if (this.menu === 'raise' && me) {
-      backdrop(this.menuLayer, 75, () => this.setMenu(''));
-      const levels = LEVELS.filter((l) => l > this.state.level);
-      const mult = me.looked ? 2 : 1;
-      const itemW = wide ? 140 : 144;
-      const itemStep = wide ? 154 : 156;
-      const trayW = Math.max(220, levels.length * itemStep + 36);
-      const tray = panel(this.menuLayer, 0, wide ? -210 : -446, trayW, wide ? 92 : 118, {
-        fill: THEME.panel,
-        alpha: 248,
-        radius: wide ? 20 : 24,
-        border: THEME.gold,
-        borderAlpha: 210,
-      });
-      levels.forEach((l, i) => {
-        const bx = -((levels.length - 1) * itemStep) / 2 + i * itemStep;
-        button(tray, {
-          name: `level${l}`,
-          text: `${l * mult} 分`,
-          subtext: `档位 ${l}`,
-          hotkey: String(i + 1),
-          x: bx,
-          y: 0,
-          width: itemW,
-          height: wide ? 64 : 84,
-          radius: 14,
-          size: wide ? 22 : 28,
-          subSize: wide ? 15 : 18,
-          fill: THEME.primary,
-          border: THEME.goldBright,
-          onClick: () => this.play('raise', { level: l }),
-        });
-      });
-      tray.setScale(0.92, 0.92, 1);
-      tween(tray).to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
-    }
+    this.renderGameMenu(wide, me);
 
     if (this.menu === 'emoji') {
       backdrop(this.menuLayer, 75, () => this.setMenu(''));
@@ -1698,23 +1718,15 @@ export class TableView {
         const boxH = wide ? 172 : 212;
         const boxY = topY - (wide ? 298 : 380);
         const rulesBox = rect(modal, 0, boxY, 472, boxH, THEME.bgDeep, 16, 225, THEME.border, 1.5, 160);
-        const lines = [
-          '牌型大小：豹子 > 同花顺 > 金花 > 顺子 > 对子 > 单张',
-          '顺子规则：QKA 最大，A23 最小（KA2 不是顺子）',
-          '下注费用：看牌后跟注/加注/比牌均为闷牌的 2 倍',
-          '比牌规则：第 2 轮起可比牌，牌力相同主动方输',
-          this.state.rule235
-            ? '本房已开启 235：杂色 235 专克豹子'
-            : '本房未开启 235 特殊规则',
-        ];
+        const lines = this.ruleLines();
         lines.forEach((line, idx) => {
           label(
             rulesBox,
-            line,
+            line.text,
             -214,
             (wide ? 58 : 72) - idx * (wide ? 29 : 36),
             wide ? 17 : 20,
-            idx === 4 && this.state.rule235 ? THEME.gold : THEME.text,
+            line.highlight ? THEME.gold : THEME.text,
             { align: 'left', maxWidth: 428 },
           );
         });
@@ -1767,8 +1779,85 @@ export class TableView {
     }
   }
 
+  protected renderGameMenu(wide: boolean, me: any) {
+    if (this.menu === 'compare') {
+      const banner = panel(this.menuLayer, 0, wide ? -214 : -442, wide ? 500 : 540, wide ? 54 : 68, {
+        fill: '#471719',
+        alpha: 248,
+        radius: 28,
+        border: THEME.coral,
+        borderAlpha: 235,
+      });
+      label(banner, '请点击高亮对手发起比牌', wide ? -56 : -62, 0, wide ? 20 : 24, THEME.goldBright, { bold: true });
+      button(banner, {
+        name: 'cancelCompare',
+        text: '取消',
+        hotkey: 'Esc',
+        x: wide ? 182 : 196,
+        y: 0,
+        width: wide ? 104 : 108,
+        height: wide ? 38 : 46,
+        radius: 14,
+        size: wide ? 18 : 22,
+        fill: THEME.panelSoft,
+        border: THEME.border,
+        onClick: () => this.setMenu(''),
+      });
+    }
+
+    if (this.menu === 'raise' && me) {
+      backdrop(this.menuLayer, 75, () => this.setMenu(''));
+      const levels = LEVELS.filter((l) => l > this.state.level);
+      const mult = me.looked ? 2 : 1;
+      const itemW = wide ? 140 : 144;
+      const itemStep = wide ? 154 : 156;
+      const trayW = Math.max(220, levels.length * itemStep + 36);
+      const tray = panel(this.menuLayer, 0, wide ? -210 : -446, trayW, wide ? 92 : 118, {
+        fill: THEME.panel,
+        alpha: 248,
+        radius: wide ? 20 : 24,
+        border: THEME.gold,
+        borderAlpha: 210,
+      });
+      levels.forEach((l, i) => {
+        const bx = -((levels.length - 1) * itemStep) / 2 + i * itemStep;
+        button(tray, {
+          name: `level${l}`,
+          text: `${l * mult} 分`,
+          subtext: `档位 ${l}`,
+          hotkey: String(i + 1),
+          x: bx,
+          y: 0,
+          width: itemW,
+          height: wide ? 64 : 84,
+          radius: 14,
+          size: wide ? 22 : 28,
+          subSize: wide ? 15 : 18,
+          fill: THEME.primary,
+          border: THEME.goldBright,
+          onClick: () => this.play('raise', { level: l }),
+        });
+      });
+      tray.setScale(0.92, 0.92, 1);
+      tween(tray).to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+    }
+  }
+
+  protected ruleLines(): { text: string; highlight?: boolean }[] {
+    return [
+      { text: '牌型大小：豹子 > 同花顺 > 金花 > 顺子 > 对子 > 单张' },
+      { text: '顺子规则：QKA 最大，A23 最小（KA2 不是顺子）' },
+      { text: '下注费用：看牌后跟注/加注/比牌均为闷牌的 2 倍' },
+      { text: '比牌规则：第 2 轮起可比牌，牌力相同主动方输' },
+      {
+        text: this.state.rule235 ? '本房已开启 235：杂色 235 专克豹子' : '本房未开启 235 特殊规则',
+        highlight: Boolean(this.state.rule235),
+      },
+    ];
+  }
+
   /** Floating seat callout bubble so every player's move (call/raise/look/fold) is unmistakable. */
-  private showActionBubble(seat: number, text: string, tone: BubbleTone) {
+  protected showActionBubble(seat: number, text: string, tone: BubbleTone) {
     const wide = this.isWide();
     const { x, y, side } = this.slot(seat);
     const bx =
@@ -1811,7 +1900,7 @@ export class TableView {
   }
 
   /** Lightweight celebratory golden diamond sparkle burst. */
-  private burstSparkles(cx: number, cy: number, count: number, hex: string) {
+  protected burstSparkles(cx: number, cy: number, count: number, hex: string) {
     const wide = this.isWide();
     const radius = wide ? 120 : 155;
     for (let i = 0; i < count; i++) {
@@ -1850,15 +1939,17 @@ export class TableView {
 
     if (state.handNo > previous.handNo) {
       const active = this.players().filter((p) => p.status !== 'spectating');
+      const perPlayer = this.cardsPerPlayer();
       let order = 0;
       const spacing = wide ? 102 : 138;
-      for (let round = 0; round < 3; round++) {
+      for (let round = 0; round < perPlayer; round++) {
         for (const player of active) {
           const { x, y, side } = this.slot(player.seat);
+          const offset = round - (perPlayer - 1) / 2;
           const to: [number, number] =
             player.seat === mine
-              ? [(round - 1) * spacing, hy]
-              : [x + (side === 'right' ? -76 : 76) + (round - 1) * 10, y];
+              ? [offset * spacing, hy]
+              : [x + (side === 'right' ? -76 : 76) + offset * 10, y];
           fly(
             this.fx,
             (p) => card(p, 0, 0, player.seat === mine ? (wide ? 54 : 64) : wide ? 30 : 36),
@@ -1874,6 +1965,14 @@ export class TableView {
       return;
     }
 
+    this.animateAction(previous, state);
+  }
+
+  protected animateAction(previous: any, state: any) {
+    const wide = this.isWide();
+    const pot = this.potPos();
+    const mine = this.me()?.seat;
+    const before = (seat: number) => previous.players[String(seat)];
     let anyBet = false;
     let isRaise = state.level > previous.level;
 
@@ -2047,7 +2146,7 @@ export class TableView {
       .start();
   }
 
-  private showWin({ winners, deltas }: SettleMessage) {
+  protected showWin({ winners, deltas }: SettleMessage) {
     const wide = this.isWide();
     const pot = this.potPos();
     const mySeat = this.me()?.seat;

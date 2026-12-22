@@ -10,10 +10,11 @@ import {
   setRoomInUrl,
   type Profile,
 } from '../net/session';
-import type { RankEntry } from '../shared/protocol';
+import type { GameType, RankEntry } from '../shared/protocol';
 import { getViewport, resetCursor, syncViewport } from '../widgets/layout';
 import { color, label, node, panel, setOpacity, THEME } from '../widgets/ui';
 import { renderFinal } from './final';
+import { HoldemView } from './holdem';
 import { initialForm, renderLobby, type LobbyForm } from './lobby';
 import { TableView } from './table';
 
@@ -195,10 +196,19 @@ export class App extends Component {
       const profile = await login(nickname, this.form.avatar);
       let { code } = this.form;
       let roomId: string;
-      if (create) ({ code, roomId } = await createRoom(this.form.hands, this.form.rule235));
-      else roomId = await findRoom(code);
+      let game: GameType;
+      if (create) {
+        game = this.form.game;
+        ({ code, roomId } = await createRoom(
+          game,
+          this.form.hands,
+          game === 'holdem' ? false : this.form.rule235,
+        ));
+      } else {
+        ({ roomId, game } = await findRoom(code));
+      }
       this.form.code = code;
-      this.showTable(roomId, code, profile);
+      this.showTable(roomId, code, game, profile);
     } catch (error) {
       const reason = error instanceof ApiError ? error.message : '';
       if (reason === 'ROOM_NOT_FOUND') setRoomInUrl('');
@@ -209,12 +219,13 @@ export class App extends Component {
     }
   }
 
-  private showTable(roomId: string, code: string, profile: Profile) {
+  private showTable(roomId: string, code: string, game: GameType, profile: Profile) {
     this.clear();
     this.mode = 'table';
     setRoomInUrl(code);
     let finished = false;
-    const table = new TableView(this.screen, {
+    const TableCtor = game === 'holdem' ? HoldemView : TableView;
+    const table = new TableCtor(this.screen, {
       playerId: profile.playerId,
       send: (type, payload) => this.link?.send(type, payload),
       invite: () => this.invite(),

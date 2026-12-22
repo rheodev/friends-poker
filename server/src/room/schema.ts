@@ -13,6 +13,9 @@ export const PlayerSchema = schema(
     status: t.string(),
     bet: t.int32(),
     score: t.int32(),
+    stack: t.int32(),
+    streetBet: t.int32(),
+    acted: t.boolean(),
   },
   'Player',
 );
@@ -20,6 +23,7 @@ export const PlayerSchema = schema(
 export const RoomState = schema(
   {
     code: t.string(),
+    game: t.string(),
     phase: t.string(),
     hostSeat: t.int8(),
     handNo: t.uint8(),
@@ -33,6 +37,9 @@ export const RoomState = schema(
     round: t.uint8(),
     level: t.uint8(),
     pot: t.int32(),
+    board: t.array('uint8'),
+    currentBet: t.int32(),
+    minRaise: t.int32(),
     players: t.map(PlayerSchema),
   },
   'RoomState',
@@ -40,8 +47,14 @@ export const RoomState = schema(
 
 /** Copies the whitelisted public fields; the schema has no place for cards. */
 export function syncState(target: InstanceType<typeof RoomState>, source: PublicState) {
-  const { players, ...fields } = source;
+  const { players, board, ...fields } = source;
   Object.assign(target, fields);
+  if (
+    target.board.length !== board.length ||
+    board.some((code, i) => target.board[i] !== code)
+  ) {
+    target.board.splice(0, target.board.length, ...board);
+  }
   const seats = new Set(players.map((p) => String(p.seat)));
   for (const key of [...target.players.keys()]) {
     if (!seats.has(key)) target.players.delete(key);

@@ -1,4 +1,5 @@
 import { Client, type Room } from '@colyseus/sdk';
+import { holdemOptions } from '@fgf/core';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,8 +16,8 @@ beforeAll(async () => {
     port,
     databasePath: join(dir, 'game.db'),
     publicOrigin: 'https://game.example',
-    timings: { deal: 1, compare: 20, settle: 20 },
-    limits: { guests: 8, lookups: 3 },
+    timings: { deal: 1, compare: 20, settle: 20, street: 10, runout: 10 },
+    limits: { guests: 8, lookups: 4 },
     maxMessagesPerSecond: 1000,
   });
 });
@@ -77,7 +78,10 @@ describe('over the network', () => {
     const created = await api('/api/rooms', { hands: 10, rule235: true }, tokens[0]);
     ({ code, roomId } = created.body);
     expect(code).toMatch(/^\d{6}$/);
-    expect((await api(`/api/rooms/${code}`, undefined, tokens[1])).body).toEqual({ roomId });
+    expect((await api(`/api/rooms/${code}`, undefined, tokens[1])).body).toEqual({
+      roomId,
+      game: 'zjh',
+    });
     expect((await api(`/api/rooms/abc`, undefined, tokens[1])).status).toBe(404);
   });
 
@@ -169,10 +173,81 @@ describe('over the network', () => {
     }
     expect(app.db.raw.prepare('SELECT count(*) n FROM hand').get()).toEqual({ n: 10 });
     expect((await api(`/api/rooms/${code}`, undefined, tokens[1])).status).toBe(404);
-    // The window is a calendar minute, so it may reset once while the game runs.
+  }, 30_000);
+
+  it('plays 10 holdem hands with 6 clients over the network', async () => {
+    const created = await api(
+      '/api/rooms',
+      { game: 'holdem', hands: 10, rule235: false },
+      tokens[0],
+    );
+    expect(created.status).toBe(200);
+    const { code: hCode, roomId: hRoomId } = created.body;
+    expect((await api(`/api/rooms/${hCode}`, undefined, tokens[1])).body).toEqual({
+      roomId: hRoomId,
+      game: 'holdem',
+    });
+
+    const seats: Awaited<ReturnType<typeof connect>>[] = [];
+    for (const token of tokens) seats.push(await connect(token, hRoomId));
+    const [host, ...others] = seats;
+    const hostView = () => view(seats[0].room);
+    await until(() => Object.keys(hostView().players).length === 6);
+    expect(hostView().game).toBe('holdem');
+
+    // Reject ZJH commands on Hold'em room.
+    others[0].room.send('look', {});
+    others[0].room.send('compare', { turnSeq: 1, targetSeat: 0 });
+    others[0].room.send('raise', { turnSeq: 1, level: 2 });
+    await until(() => others[0].inbox.filter((m) => m.type === 'error').length === 3);
+    expect(others[0].inbox.map((m) => m.payload.code)).toEqual([
+      'INVALID_ACTION',
+      'INVALID_ACTION',
+      'INVALID_ACTION',
+    ]);
+
+    for (const { room } of others) room.send('ready', { value: true });
+    await until(() => Object.values<any>(hostView().players).filter((p) => p.ready).length === 5);
+    host.room.send('start', {});
+
+    let lastSeq = -1;
+    const deadline = Date.now() + 20_000;
+    while (hostView().phase !== 'ENDED') {
+      if (Date.now() > deadline) throw new Error('holdem game did not finish');
+      const state = hostView();
+      if (state.phase === 'BETTING' && state.turnSeq !== lastSeq) {
+        lastSeq = state.turnSeq;
+        const actor = seats[state.turnSeat];
+        await until(() => view(actor.room).turnSeq === state.turnSeq);
+        const s = view(actor.room);
+        const players = Object.values<any>(s.players);
+        const opts = holdemOptions(
+          { currentBet: s.currentBet, minRaise: s.minRaise, players },
+          s.turnSeat,
+        );
+        if (s.handNo === 3 && opts.canRaise && s.board.length === 0 && s.currentBet === 2) {
+          actor.room.send('raise', { turnSeq: s.turnSeq, amount: opts.maxRaiseTo });
+        } else if (opts.canCheck) {
+          actor.room.send('check', { turnSeq: s.turnSeq });
+        } else {
+          actor.room.send('call', { turnSeq: s.turnSeq });
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    await until(() => seats[5].inbox.some((m) => m.type === 'finalResult'));
+    expect(seats[5].inbox.filter((m) => m.type === 'settle')).toHaveLength(10);
+    expect(seats[5].inbox.filter((m) => m.type === 'hand').length).toBeGreaterThanOrEqual(10);
+    const ranking = seats[5].inbox.find((m) => m.type === 'finalResult')!.payload.ranking;
+    expect(ranking.reduce((sum: number, r: any) => sum + r.score, 0)).toBe(0);
+    expect(JSON.stringify(view(seats[5].room))).not.toMatch(/"(cards|suit|rank|hands|runout)"/);
+    expect(app.db.raw.prepare('SELECT count(*) n FROM hand').get()).toEqual({ n: 20 });
+
+    // Verify lookup rate limit still works.
     const statuses = [];
-    for (let i = 0; i < 4; i++) {
-      statuses.push((await api(`/api/rooms/${code}`, undefined, tokens[1])).status);
+    for (let i = 0; i < 5; i++) {
+      statuses.push((await api(`/api/rooms/${hCode}`, undefined, tokens[1])).status);
     }
     expect(statuses).toContain(429);
   }, 30_000);
