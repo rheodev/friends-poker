@@ -1,0 +1,97 @@
+import { matchMaker } from '@colyseus/core';
+import express, { type Application, type Request, type Response, type NextFunction } from 'express';
+import { z } from 'zod';
+import { authenticate, createGuest } from './auth';
+import type { Db, PlayerRecord } from './db/index';
+
+export interface Limits {
+  /** Per IP and minute. */
+  guests: number;
+  /** Per IP and minute. */
+  lookups: number;
+}
+
+const guestBody = z.object({
+  nickname: z
+    .string()
+    .trim()
+    .refine((s) => s.length > 0 && [...s].length <= 12 && !/\p{Cc}/u.test(s)),
+  avatar: z.number().int().min(0).max(31),
+});
+const roomBody = z.object({ hands: z.union([z.literal(10), z.literal(20)]), rule235: z.boolean() });
+
+function rateLimit(perMinute: number) {
+  let window = 0;
+  const hits = new Map<string, number>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const current = Math.floor(Date.now() / 60_000);
+    if (current !== window) {
+      window = current;
+      hits.clear();
+    }
+    const count = (hits.get(req.ip ?? '') ?? 0) + 1;
+    hits.set(req.ip ?? '', count);
+    if (count > perMinute) return void res.status(429).json({ error: 'RATE_LIMITED' });
+    next();
+  };
+}
+
+export function registerRoutes(
+  app: Application,
+  { db, limits, publicOrigin }: { db: Db; limits: Limits; publicOrigin?: string },
+) {
+  // Only the reverse proxy on the private network may set the client address.
+  app.set('trust proxy', 'loopback, uniquelocal');
+
+  app.use('/api', (req, res, next) => {
+    if (publicOrigin) {
+      res.set({
+        'Access-Control-Allow-Origin': publicOrigin,
+        'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      });
+    }
+    if (req.method === 'OPTIONS') return void res.sendStatus(204);
+    next();
+  });
+  app.use('/api', express.json({ limit: '2kb' }));
+
+  const requirePlayer = (req: Request, res: Response, next: NextFunction) => {
+    const token = req.headers.authorization?.replace(/^Bearer /, '');
+    const player = authenticate(db, token);
+    if (!player) return void res.status(401).json({ error: 'UNAUTHORIZED' });
+    res.locals.player = player;
+    next();
+  };
+
+  app.get('/healthz', (_req, res) => {
+    db.raw.prepare('SELECT 1').get();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/guest', rateLimit(limits.guests), (req, res) => {
+    const body = guestBody.safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: 'INVALID_ACTION' });
+    res.json(createGuest(db, body.data.nickname, body.data.avatar));
+  });
+
+  app.post('/api/rooms', requirePlayer, async (req, res) => {
+    const body = roomBody.safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: 'INVALID_ACTION' });
+    const host = res.locals.player as PlayerRecord;
+    const room = await matchMaker.createRoom('game', { host, ...body.data });
+    const code = (matchMaker.getLocalRoomById(room.roomId) as unknown as { code: string }).code;
+    res.json({ code, roomId: room.roomId });
+  });
+
+  app.get('/api/rooms/:code', rateLimit(limits.lookups), requirePlayer, (req, res) => {
+    const roomId = db.findActiveRoom(String(req.params.code));
+    if (!roomId) return void res.status(404).json({ error: 'ROOM_NOT_FOUND' });
+    res.json({ roomId });
+  });
+
+  app.use((error: { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
+    if (!error.status || error.status >= 500) console.error(error);
+    res.status(error.status ?? 500).json({ error: 'INVALID_ACTION' });
+  });
+}

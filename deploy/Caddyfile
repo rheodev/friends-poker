@@ -1,0 +1,21 @@
+{$SITE_ADDRESS} {
+	encode gzip
+
+	@api path /api/* /matchmake/* /healthz
+	handle @api {
+		reverse_proxy server:2567
+	}
+
+	# Colyseus room sockets live at /{processId}/{roomId}.
+	@websocket header Upgrade websocket
+	handle @websocket {
+		reverse_proxy server:2567
+	}
+
+	handle {
+		root * /srv
+		# Build files keep their names between releases, so browsers must revalidate.
+		header Cache-Control no-cache
+		file_server
+	}
+}

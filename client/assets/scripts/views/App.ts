@@ -1,0 +1,274 @@
+import { _decorator, Camera, Component, Node, tween, Vec3 } from 'cc';
+import { Link } from '../net/link';
+import {
+  ApiError,
+  createRoom,
+  findRoom,
+  forgetLogin,
+  loadProfile,
+  login,
+  setRoomInUrl,
+  type Profile,
+} from '../net/session';
+import type { RankEntry } from '../shared/protocol';
+import { getViewport, resetCursor, syncViewport } from '../widgets/layout';
+import { color, label, node, panel, setOpacity, THEME } from '../widgets/ui';
+import { renderFinal } from './final';
+import { initialForm, renderLobby, type LobbyForm } from './lobby';
+import { TableView } from './table';
+
+const { ccclass } = _decorator;
+
+const MESSAGES: Record<string, string> = {
+  ROOM_NOT_FOUND: '房间不存在或已结束',
+  UNAUTHORIZED: '登录已失效，请重试',
+  RATE_LIMITED: '操作太频繁，请稍后再试',
+  INVALID_ACTION: '请检查昵称和房号',
+  replaced: '已在其他页面打开',
+  gone: '房间已结束',
+  full: '房间已满',
+  unauthorized: '登录已失效，请重试',
+};
+
+/** Root component: switches between lobby, table and final ranking with PC + H5 responsive adaptation. */
+@ccclass('App')
+export class App extends Component {
+  private screen!: Node;
+  private banner!: Node;
+  private form!: LobbyForm;
+  private table: TableView | null = null;
+  private link: Link | null = null;
+  private mode: 'lobby' | 'table' | 'final' = 'lobby';
+  private lastRanking: RankEntry[] = [];
+  private busy = false;
+  private notice = '';
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private readonly onResize = () => {
+    if (this.resizeTimer) clearTimeout(this.resizeTimer);
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null;
+      const vp = syncViewport();
+      if (!vp.changed) return;
+      if (this.mode === 'table' && this.table) {
+        this.table.relayout();
+      } else if (this.mode === 'final' && this.lastRanking.length > 0) {
+        this.showFinal(this.lastRanking);
+      } else if (this.mode === 'lobby') {
+        this.showLobby();
+      }
+    }, 60);
+  };
+
+  private readonly onKeyDown = (event: KeyboardEvent) => {
+    const tag = (event.target as HTMLElement | null)?.tagName;
+    const editing = tag === 'INPUT' || tag === 'TEXTAREA';
+
+    if (editing) {
+      if (event.key === 'Escape') (event.target as HTMLElement).blur();
+      if (event.key === 'Enter' && this.mode === 'lobby') {
+        void this.enter(!/^\d{6}$/.test(this.form.code));
+      }
+      return;
+    }
+
+    if (this.mode === 'table' && this.table) {
+      if (this.table.handleKey(event.code, event.key)) {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (this.mode === 'lobby' && event.key === 'Enter') {
+      event.preventDefault();
+      void this.enter(!/^\d{6}$/.test(this.form.code));
+      return;
+    }
+
+    if (this.mode === 'final' && (event.key === 'Enter' || event.key === 'Escape')) {
+      event.preventDefault();
+      this.showLobby();
+    }
+  };
+
+  start() {
+    syncViewport();
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKeyDown);
+
+    const camera = this.node.getComponentInChildren(Camera)!;
+    camera.clearColor = color(THEME.bgDeep);
+    this.screen = node(this.node);
+    this.banner = node(this.node);
+    this.form = initialForm();
+    this.showLobby();
+    // An invite link or a refresh goes straight back to the table.
+    if (this.form.code && loadProfile()) void this.enter(false);
+  }
+
+  onDestroy() {
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    if (this.resizeTimer) clearTimeout(this.resizeTimer);
+    this.link?.close();
+    resetCursor();
+  }
+
+  update() {
+    this.table?.tick();
+  }
+
+  private clear() {
+    resetCursor();
+    this.screen.destroyAllChildren();
+    this.screen.removeAllChildren();
+    this.banner.destroyAllChildren();
+    this.table = null;
+  }
+
+  private leaveRoom() {
+    this.link?.close();
+    this.link = null;
+    setRoomInUrl('');
+  }
+
+  private showLobby(notice = this.notice) {
+    this.clear();
+    this.mode = 'lobby';
+    this.notice = '';
+    renderLobby(this.screen, this.form, {
+      redraw: () => this.showLobby(),
+      create: () => void this.enter(true),
+      join: () => void this.enter(false),
+    });
+    if (notice) {
+      const vp = getViewport();
+      const y = vp.landscape ? -312 : -580;
+      const pill = panel(this.banner, 0, y, Math.min(650, notice.length * 30 + 96), vp.landscape ? 58 : 72, {
+        fill: '#2e1316',
+        alpha: 245,
+        radius: 32,
+        border: THEME.coral,
+        borderAlpha: 220,
+      });
+      label(pill, notice, 0, 0, vp.landscape ? 22 : 26, THEME.goldBright, { bold: true, maxWidth: 600 });
+      const op = setOpacity(pill, 0);
+      pill.setPosition(0, y - 16);
+      tween(pill).to(0.2, { position: new Vec3(0, y, 0) }, { easing: 'cubicOut' }).start();
+      tween(op).to(0.2, { opacity: 255 }).start();
+    }
+  }
+
+  private showFinal(ranking: RankEntry[]) {
+    this.clear();
+    this.mode = 'final';
+    this.lastRanking = ranking;
+    renderFinal(this.screen, ranking, () => this.showLobby());
+  }
+
+  private showBannerStatus(text: string, yPortrait = 0, yLandscape = 0) {
+    const vp = getViewport();
+    const y = vp.landscape ? yLandscape : yPortrait;
+    this.banner.destroyAllChildren();
+    const box = panel(this.banner, 0, y, vp.landscape ? 340 : 360, vp.landscape ? 66 : 84, {
+      fill: THEME.panel,
+      alpha: 240,
+      radius: 38,
+      border: THEME.gold,
+      borderAlpha: 190,
+    });
+    label(box, text, 0, 0, vp.landscape ? 23 : 28, THEME.goldBright, { bold: true });
+    const op = setOpacity(box, 255);
+    tween(op)
+      .repeatForever(tween(op).to(0.8, { opacity: 165 }).to(0.8, { opacity: 255 }))
+      .start();
+  }
+
+  private async enter(create: boolean) {
+    if (this.busy) return;
+    const nickname = this.form.nickname.trim();
+    if (!nickname) return this.showLobby('请输入昵称');
+    if (!create && !/^\d{6}$/.test(this.form.code)) return this.showLobby('请输入 6 位房号');
+    this.busy = true;
+    this.showBannerStatus(create ? '正在创建房间…' : '正在加入房间…', -580, -312);
+    try {
+      const profile = await login(nickname, this.form.avatar);
+      let { code } = this.form;
+      let roomId: string;
+      if (create) ({ code, roomId } = await createRoom(this.form.hands, this.form.rule235));
+      else roomId = await findRoom(code);
+      this.form.code = code;
+      this.showTable(roomId, code, profile);
+    } catch (error) {
+      const reason = error instanceof ApiError ? error.message : '';
+      if (reason === 'ROOM_NOT_FOUND') setRoomInUrl('');
+      if (reason === 'UNAUTHORIZED') forgetLogin();
+      this.showLobby(MESSAGES[reason] ?? '连接失败，请重试');
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private showTable(roomId: string, code: string, profile: Profile) {
+    this.clear();
+    this.mode = 'table';
+    setRoomInUrl(code);
+    let finished = false;
+    const table = new TableView(this.screen, {
+      playerId: profile.playerId,
+      send: (type, payload) => this.link?.send(type, payload),
+      invite: () => this.invite(),
+      leave: () => {
+        this.leaveRoom();
+        this.showLobby();
+      },
+    });
+    this.table = table;
+    this.showBannerStatus('正在进入牌桌…', 175, 42);
+
+    this.link = new Link(roomId, {
+      joined: () => {
+        this.banner.destroyAllChildren();
+        table.resync();
+      },
+      offline: () => {
+        this.showBannerStatus('网络波动，重新连接中…', 530, 250);
+      },
+      state: (state) => !finished && table.setState(state),
+      message: (type, payload) => {
+        if (type !== 'finalResult') {
+          if (!finished) table.message(type, payload);
+          return;
+        }
+        finished = true;
+        this.leaveRoom();
+        this.form.code = '';
+        this.showFinal(payload.ranking);
+      },
+      closed: (reason) => {
+        this.link = null;
+        if (reason === 'gone') {
+          setRoomInUrl('');
+          this.form.code = '';
+        }
+        if (reason === 'unauthorized') forgetLogin();
+        this.showLobby(MESSAGES[reason]);
+      },
+    });
+  }
+
+  private invite() {
+    const url = location.href;
+    const fallback = () => {
+      const area = document.createElement('textarea');
+      area.value = url;
+      document.body.appendChild(area);
+      area.select();
+      const copied = document.execCommand('copy');
+      area.remove();
+      this.table?.toast(copied ? '邀请链接已复制' : `房号 ${this.form.code}`);
+    };
+    if (!navigator.clipboard) return fallback();
+    navigator.clipboard.writeText(url).then(() => this.table?.toast('邀请链接已复制'), fallback);
+  }
+}

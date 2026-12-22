@@ -1,0 +1,20 @@
+{
+  "name": "fried-golden-flower",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "pnpm --filter @fgf/server start",
+    "sync:shared": "node scripts/sync-shared.mjs",
+    "build:client": "node scripts/build-client.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "~5.9.2",
+    "vitest": "^5.1.2"
+  }
+}
