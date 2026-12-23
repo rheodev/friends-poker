@@ -6,6 +6,24 @@
 
 > 本项目仅使用娱乐积分记账，**不涉及**充值、兑换、转赠、抽水、公开匹配、机器人补位或语音/文字聊天。
 
+## 界面预览
+
+<p align="center">
+  <img src="docs/screenshots/lobby.png" alt="游戏大厅" width="100%" />
+  <br /><sub><b>游戏大厅</b></sub>
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/screenshots/zjh.png" alt="炸金花" width="100%" /><br /><sub><b>炸金花</b></sub></td>
+    <td align="center" width="50%"><img src="docs/screenshots/holdem.png" alt="德州扑克" width="100%" /><br /><sub><b>德州扑克</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/screenshots/ddz.png" alt="斗地主" width="100%" /><br /><sub><b>斗地主</b></sub></td>
+    <td align="center" width="50%"><img src="docs/screenshots/pdk.png" alt="跑得快" width="100%" /><br /><sub><b>跑得快</b></sub></td>
+  </tr>
+</table>
+
 ## 支持玩法
 
 | 玩法 | 人数 | 核心规则 |
