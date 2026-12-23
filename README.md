@@ -1,0 +1,128 @@
+# friends-poker（好友牌局）
+
+面向熟人聚会的开源 H5 好友房扑克合集。竖屏优先，兼容手机浏览器、电脑浏览器和微信内打开。
+
+支持在同一套房间、登录、断线重连与战绩结算系统中建房切换 4 种玩法：**炸金花**、**无限注德州扑克**、**斗地主**、**跑得快**。
+
+> 本项目仅使用娱乐积分记账，**不涉及**充值、兑换、转赠、抽水、公开匹配、机器人补位或语音/文字聊天。
+
+## 支持玩法
+
+| 玩法 | 人数 | 核心规则 |
+|---|---|---|
+| **炸金花** *(Fried Golden Flower)* | 2–6 人 | 52 张无大小王，每人 3 张；可选 235 规则 |
+| **无限注德州扑克** *(No-Limit Texas Hold'em)* | 2–6 人 | 盲注 1/2，带入 200；筹码归零下局自动补码，累计净输赢计入积分 |
+| **斗地主** *(Dou Di Zhu)* | 3 人 | 经典叫分（不叫 / 1 / 2 / 3 分），54 张含大小王，炸弹/王炸与春天翻倍（64 倍封顶），支持离线托管 |
+| **跑得快** *(Pao De Kuai)* | 3 人 | 经典 16 张（48 张牌），黑桃 3 先手、有牌必出、报单顶大、炸弹现结、全关双倍，支持离线托管 |
+
+更多规则细节见 [PLAN.md](PLAN.md)、[PLAN-HOLDEM.md](PLAN-HOLDEM.md) 与 [PLAN-DDZ-PDK.md](PLAN-DDZ-PDK.md)。
+
+## 技术栈
+
+- **客户端**：Cocos Creator 3.8 LTS（`web-mobile` H5）、TypeScript
+- **服务端**：Node.js ≥ 22、Colyseus 0.18、Express 5、TypeScript（`tsx`）
+- **共享逻辑**：`@fgf/core`（牌型评估、出牌/比牌规则、协议定义），通过脚本同步至客户端
+- **数据库**：SQLite（`better-sqlite3`）
+- **测试**：Vitest、`tsc --noEmit`
+- **部署**：Docker Compose + Caddy 2（自动申请 HTTPS 证书）
+
+## 目录结构
+
+```text
+friends-poker/
+├── packages/core/       # @fgf/core 共享游戏规则、牌型计算与协议
+├── server/              # @fgf/server Colyseus + Express 服务端与 SQLite 存储
+├── client/              # Cocos Creator 3.8 H5 客户端工程
+├── scripts/
+│   ├── sync-shared.mjs  # 同步 packages/core 与 Colyseus SDK 到 Cocos 工程
+│   └── build-client.mjs # 调用 Cocos Creator 命令行构建 web-mobile 并注入预加载
+├── deploy/              # Docker Compose、Caddyfile、备份脚本与部署说明
+├── PLAN.md              # 总体方案与炸金花规则
+├── PLAN-HOLDEM.md       # 德州扑克实施方案
+└── PLAN-DDZ-PDK.md      # 斗地主 & 跑得快实施方案
+```
+
+## 快速开始
+
+### 环境要求
+
+- Node.js `>= 22`
+- pnpm
+- Cocos Creator `3.8.x`（仅构建或预览客户端时需要）
+
+### 安装与启动服务端
+
+```bash
+pnpm install
+pnpm start
+```
+
+服务端默认监听 `2567` 端口，数据库文件默认创建在 `server/game.db`。
+
+常用环境变量：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `PORT` | `2567` | 服务端监听端口 |
+| `DATABASE_PATH` | `game.db` | SQLite 数据库文件路径 |
+| `PUBLIC_ORIGIN` | - | 允许访问的网页来源（CORS） |
+
+### 同步共享代码
+
+修改了 `packages/core/src` 后，在打开 Cocos Creator 前执行：
+
+```bash
+pnpm sync:shared
+```
+
+该脚本会将共享源码复制到 `client/assets/scripts/shared/`，并保留原有的 `.meta` 文件以维持资源 UUID 稳定。
+
+### 构建 H5 客户端
+
+```bash
+pnpm build:client
+```
+
+默认使用 `/Applications/CocosCreator.app/Contents/MacOS/CocosCreator`，如安装在其他路径，可通过环境变量指定：
+
+```bash
+COCOS_CREATOR=/path/to/CocosCreator pnpm build:client
+```
+
+构建产物位于 `client/build/web-mobile`。
+
+### 测试与类型检查
+
+```bash
+pnpm test
+pnpm typecheck
+```
+
+## 部署
+
+完整步骤与备份/恢复方法见 [deploy/README.md](deploy/README.md)，简明流程如下：
+
+1. 本机构建网页：`pnpm build:client`
+2. 将项目（含 `client/build/web-mobile`）上传至装有 Docker Compose 的服务器
+3. 将域名解析到服务器并放行 `80` / `443` 端口
+4. 配置环境变量并启动：
+
+```bash
+cd deploy
+cp .env.example .env
+# 编辑 .env，填入 SITE_ADDRESS 与 PUBLIC_ORIGIN
+docker compose up -d --build
+```
+
+`deploy/.env.example` 配置项：
+
+| 变量 | 说明 |
+|---|---|
+| `SITE_ADDRESS` | 站点域名，Caddy 会自动申请 HTTPS 证书 |
+| `PUBLIC_ORIGIN` | 允许访问的完整网页来源（如 `https://game.example.com`） |
+| `HTTP_PORT` / `HTTPS_PORT` | 可选，默认 `80` / `443` |
+
+## 开源协议
+
+- 本项目采用 [MIT License](LICENSE) 开源。
+- 仅供学习交流与熟人线下/线上娱乐使用，严禁用于任何形式的赌博或违法违规用途。

@@ -1,4 +1,4 @@
-name: fried-golden-flower
+name: friends-poker
 services:
   server:
     build:
