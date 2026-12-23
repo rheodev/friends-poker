@@ -32,7 +32,9 @@ export function renderFinal(root: Node, ranking: RankEntry[], back: () => void, 
   // Ranking rows with staggered entrance
   const rowW = wide ? 780 : 646;
   const startY = wide ? 168 : 340;
-  const step = wide ? 74 : 128;
+  // Substituted players are listed too, so there can be more rows than the six that fit.
+  const scale = Math.min(1, 5 / (ranking.length - 1));
+  const step = (wide ? 74 : 128) * scale;
 
   ranking.forEach((entry, i) => {
     const isChamp = i === 0;
@@ -104,6 +106,7 @@ export function renderFinal(root: Node, ranking: RankEntry[], back: () => void, 
       maxWidth: wide ? 180 : 152,
     });
 
+    row.setScale(scale, scale, 1);
     const op = setOpacity(row, 0);
     row.setPosition(0, rowY - 22);
     tween(row)

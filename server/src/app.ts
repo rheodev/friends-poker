@@ -17,7 +17,7 @@ export interface AppOptions {
 
 export async function startServer(options: AppOptions) {
   const db = openDatabase(options.databasePath);
-  const limits = { guests: 20, lookups: 30, ...options.limits };
+  const limits = { guests: 20, lookups: 30, rooms: 10, activeRooms: 5, ...options.limits };
   const server = new Server({
     transport: new WebSocketTransport({ maxPayload: 4096 }),
     greet: false,

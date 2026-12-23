@@ -129,6 +129,12 @@ export function openDatabase(path: string) {
       const parsed = JSON.parse(row.config) as { game?: unknown };
       return { roomId: row.id, game: isGameType(parsed.game) ? parsed.game : 'zjh' };
     },
+    countActiveRooms(hostId: string): number {
+      const row = db
+        .prepare('SELECT count(*) AS n FROM room WHERE host_id = ? AND ended_at IS NULL')
+        .get(hostId) as { n: number };
+      return row.n;
+    },
     endRoom(id: string) {
       db.prepare('UPDATE room SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(
         Date.now(),

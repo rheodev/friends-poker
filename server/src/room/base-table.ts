@@ -135,6 +135,8 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
   protected handNo = 0;
   private priorHands = 0;
   private readonly kicked = new Set<string>();
+  /** Players whose seat was freed mid-match; their score still counts in the ranking. */
+  private readonly departed = new Map<string, Member>();
   protected readonly baseStake: number;
   private readonly turnMs: number;
   protected saved = true;
@@ -165,6 +167,12 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
       const seat = [...Array(this.maxSeats()).keys()].find((s) => !this.members.has(s));
       if (seat === undefined) throw new GameError('ROOM_FULL');
       member = this.seatMember(player, seat);
+      const departed = this.departed.get(player.playerId);
+      if (departed) {
+        member.score = departed.score;
+        member.played = true;
+        this.departed.delete(player.playerId);
+      }
       this.onSeatCreated(member);
     }
     member.grace?.clear();
@@ -211,12 +219,19 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
           this.hostId = target.playerId;
           member.ready = target.ready = false;
         } else {
-          if (this.phase !== 'WAITING' || this.handNo || target.ready) {
-            throw new GameError('INVALID_ACTION');
-          }
+          // A fixed-size table cannot go on without a substitute for an absent player.
+          const substitute = this.handNo > 0;
+          const allowed = substitute
+            ? !target.online && this.minPlayers() === this.maxSeats()
+            : !target.ready;
+          if (this.phase !== 'WAITING' || !allowed) throw new GameError('INVALID_ACTION');
           target.grace?.clear();
-          this.kicked.add(target.playerId);
           this.members.delete(target.seat);
+          if (substitute) {
+            if (target.played) this.departed.set(target.playerId, target);
+            break;
+          }
+          this.kicked.add(target.playerId);
           this.options.io.send(target.playerId, 'kicked', {});
           this.options.io.disconnect?.(target.playerId);
         }
@@ -233,6 +248,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
         this.settleMessage = null;
         this.actions = [];
         this.phase = 'WAITING';
+        this.departed.clear();
         this.resetMatch();
         for (const m of this.members.values()) {
           m.score = 0;
@@ -520,7 +536,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
   }
 
   protected ranking(): RankEntry[] {
-    const all = [...this.members.values()];
+    const all = [...this.members.values(), ...this.departed.values()];
     const played = all.filter((m) => m.played);
     return (played.length ? played : all)
       .sort((a, b) => b.score - a.score || a.seat - b.seat)

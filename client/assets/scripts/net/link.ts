@@ -121,7 +121,7 @@ export class Link {
     } catch (error) {
       if (generation !== this.generation) return;
       const message = String((error as Error).message);
-      if (/not found|disposed/i.test(message)) this.finish('gone');
+      if (/not[ _]found|disposed/i.test(message)) this.finish('gone');
       else if (message.includes('ROOM_FULL')) this.finish('full');
       else if (message.includes('UNAUTHORIZED')) this.finish('unauthorized');
       else this.schedule();

@@ -9,6 +9,10 @@ export interface Limits {
   guests: number;
   /** Per IP and minute. */
   lookups: number;
+  /** Per IP and minute. */
+  rooms: number;
+  /** Rooms one player may have open at a time. */
+  activeRooms: number;
 }
 
 const guestBody = z.object({
@@ -89,7 +93,7 @@ export function registerRoutes(
   // A client that lost the response repeats its requestId and gets the same room back.
   const created = new Map<string, Promise<{ code: string; roomId: string }>>();
 
-  app.post('/api/rooms', requirePlayer, async (req, res) => {
+  app.post('/api/rooms', rateLimit(limits.rooms), requirePlayer, async (req, res) => {
     const body = roomBody.safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: 'INVALID_ACTION' });
     const host = res.locals.player as PlayerRecord;
@@ -106,15 +110,18 @@ export function registerRoutes(
       const { code } = matchMaker.getLocalRoomById(roomId) as unknown as { code: string };
       return { code, roomId };
     };
-    if (!body.data.requestId) return void res.json(await create());
-
-    const key = `${host.id}:${body.data.requestId}`;
-    let room = created.get(key);
+    const key = body.data.requestId && `${host.id}:${body.data.requestId}`;
+    let room = key ? created.get(key) : undefined;
     if (!room) {
+      if (db.countActiveRooms(host.id) >= limits.activeRooms) {
+        return void res.status(429).json({ error: 'RATE_LIMITED' });
+      }
       room = create();
-      created.set(key, room);
-      room.catch(() => created.delete(key));
-      setTimeout(() => created.delete(key), 5 * 60_000).unref();
+      if (key) {
+        created.set(key, room);
+        room.catch(() => created.delete(key));
+        setTimeout(() => created.delete(key), 5 * 60_000).unref();
+      }
     }
     res.json(await room);
   });

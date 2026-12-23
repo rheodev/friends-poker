@@ -2786,7 +2786,8 @@ export class TableView {
       };
       if (online) manage('transferHost', '转让房主', 44);
       else label(tray, '离线', 44, y, size, THEME.muted);
-      if (this.state.phase === 'WAITING' && !ready) manage('kick', '移出', 216);
+      const removable = this.state.handNo > 0 ? !online && this.minPlayers() === this.maxSeats() : !ready;
+      if (this.state.phase === 'WAITING' && removable) manage('kick', '移出', 216);
     });
   }
 

@@ -28,7 +28,7 @@ beforeAll(async () => {
     databasePath: join(dir, 'game.db'),
     publicOrigin: 'https://game.example',
     timings: { deal: 1, compare: 20, settle: 20, street: 10, runout: 10, redeal: 10, kittyReveal: 10 },
-    limits: { guests: 8, lookups: 4 },
+    limits: { guests: 8, lookups: 4, rooms: 100, activeRooms: 100 },
     maxMessagesPerSecond: 1000,
   });
 });

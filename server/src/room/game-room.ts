@@ -63,14 +63,6 @@ const PDK_COMMANDS: Record<string, z.ZodTypeAny> = {
   pass: z.strictObject({ turnSeq }),
 };
 
-const clock: Clock = {
-  now: Date.now,
-  setTimeout(fn, ms) {
-    const handle = setTimeout(fn, ms);
-    return { clear: () => clearTimeout(handle) };
-  },
-};
-
 export interface RoomDeps {
   db: Db;
   timings: Timings;
@@ -113,6 +105,13 @@ export function createGameRoom(deps: RoomDeps) {
         turnSeconds,
         rule235: normalized235,
       });
+      const clock: Clock = {
+        now: Date.now,
+        setTimeout: (fn, ms) => {
+          const handle = setTimeout(() => this.guard(fn), ms);
+          return { clear: () => clearTimeout(handle) };
+        },
+      };
       const baseOptions = {
         code: this.code,
         host: { playerId: host.id, nickname: host.nickname, avatar: host.avatar },
@@ -156,12 +155,14 @@ export function createGameRoom(deps: RoomDeps) {
           if (this.clientOf(client.auth.id) !== client) return;
           const parsed = shape.safeParse(payload ?? {});
           if (!parsed.success) return client.send('error', { code: 'INVALID_ACTION' });
-          try {
-            this.table.handle(client.auth.id, { type, ...(parsed.data as object) });
-          } catch (error) {
-            if (!(error instanceof GameError)) throw error;
-            client.send('error', { code: error.code });
-          }
+          this.guard(() => {
+            try {
+              this.table.handle(client.auth.id, { type, ...(parsed.data as object) });
+            } catch (error) {
+              if (!(error instanceof GameError)) throw error;
+              client.send('error', { code: error.code });
+            }
+          });
         });
       }
       this.onMessage('*', (client) => client.send('error', { code: 'INVALID_ACTION' }));
@@ -174,6 +175,7 @@ export function createGameRoom(deps: RoomDeps) {
         this.table.join({ playerId: player.id, nickname: player.nickname, avatar: player.avatar });
       } catch (error) {
         if (error instanceof GameError) throw new ServerError(409, error.code);
+        this.fail(error);
         throw error;
       }
       previous?.leave(REPLACED);
@@ -181,11 +183,32 @@ export function createGameRoom(deps: RoomDeps) {
 
     onLeave(client: Client) {
       const id = client.auth?.id;
-      if (id && !this.clients.some((c) => c !== client && c.auth?.id === id)) this.table.leave(id);
+      if (id && !this.clients.some((c) => c !== client && c.auth?.id === id)) {
+        this.guard(() => this.table.leave(id));
+      }
     }
 
     onDispose() {
       this.table?.close();
+    }
+
+    /** An uncaught error would shut down the process and every other room with it. */
+    private guard(fn: () => void) {
+      try {
+        fn();
+      } catch (error) {
+        this.fail(error);
+      }
+    }
+
+    private fail(error: unknown) {
+      console.error(`room ${this.roomId} closed after an error:`, error);
+      try {
+        this.table.close();
+      } catch (closeError) {
+        console.error(`room ${this.roomId} did not close cleanly:`, closeError);
+        void this.disconnect();
+      }
     }
 
     private clientOf(playerId: string) {
