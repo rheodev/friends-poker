@@ -17,6 +17,7 @@ import {
 } from '../widgets/ui';
 import {
   TableView,
+  type DockStatus,
   type SeatCards,
   type SeatSide,
   type SeatSlot,
@@ -80,12 +81,42 @@ export abstract class ClimbingView extends TableView {
     return phase === 'PLAYING' || phase === 'BIDDING';
   }
 
+  protected override dockWidth(wide: boolean): number {
+    return wide ? 720 : 734;
+  }
+
+  protected override emojiPos(wide: boolean): [number, number] {
+    return wide ? [418, -310] : [306, -442 - getViewport().edge];
+  }
+
+  protected override slot(seat: number): SeatSlot {
+    const me = this.me();
+    if (this.isWide() && seat === (me?.seat ?? 0)) {
+      return { x: -590, y: -304, side: 'self' };
+    }
+    return super.slot(seat);
+  }
+
+  protected isLandlordSelf(): boolean {
+    return false;
+  }
+
+  protected idleDockStatus(text: string, wide: boolean, highlight = false): DockStatus {
+    return {
+      text,
+      fill: highlight ? THEME.goldBright : THEME.muted,
+      y: 0,
+      size: wide ? 21 : 25,
+      bold: highlight,
+    };
+  }
+
   protected override potPos(): [number, number] {
-    return this.isWide() ? [0, 212] : [0, 412 + getViewport().edge];
+    return this.isWide() ? [0, 212] : [0, 444 + getViewport().edge];
   }
 
   protected override handY(): number {
-    return this.isWide() ? -162 : -292 - getViewport().edge;
+    return this.isWide() ? -172 : -292 - getViewport().edge;
   }
 
   /**
@@ -99,8 +130,8 @@ export abstract class ClimbingView extends TableView {
       const left: SeatSlot = { x: -506, y: 82, side: 'left' };
       return count === 1 ? [right] : [right, left];
     }
-    const right: SeatSlot = { x: 268, y: 248, side: 'right' };
-    const left: SeatSlot = { x: -268, y: 248, side: 'left' };
+    const right: SeatSlot = { x: 268, y: 296, side: 'right' };
+    const left: SeatSlot = { x: -268, y: 296, side: 'left' };
     return count === 1 ? [right] : [right, left];
   }
 
@@ -286,7 +317,10 @@ export abstract class ClimbingView extends TableView {
     const count: number = seatPlayer?.cardCount ?? 0;
     const cx = side === 'left' ? (wide ? 78 : 80) : wide ? -78 : -80;
     const urgent = count > 0 && count <= 2 && this.state.phase === 'PLAYING';
-    const stack = card(layer, cx, 4, wide ? 40 : 44);
+    const cw = wide ? 40 : 44;
+    // Slight layered back card underneath gives tactile deck thickness.
+    card(layer, cx + (side === 'left' ? -5 : 5), 1, cw);
+    const stack = card(layer, cx, 5, cw);
     const pill = rect(
       stack,
       0,
@@ -295,21 +329,31 @@ export abstract class ClimbingView extends TableView {
       wide ? 28 : 32,
       urgent ? '#8f1d1d' : '#081e16',
       10,
-      235,
+      238,
       urgent ? THEME.goldBright : THEME.gold,
       2,
     );
     label(pill, String(count), 0, 0, wide ? 20 : 23, urgent ? THEME.goldBright : THEME.text, {
       bold: true,
     });
-    if (urgent && !reducedMotion()) {
-      tween(pill)
-        .repeatForever(
-          tween(pill)
-            .to(0.42, { scale: new Vec3(1.16, 1.16, 1) })
-            .to(0.42, { scale: new Vec3(1, 1, 1) }),
-        )
-        .start();
+    if (urgent) {
+      badge(layer, count === 1 ? '报单!' : '报双!', cx, -(wide ? 34 : 38), {
+        fill: '#8f1d1d',
+        textFill: THEME.goldBright,
+        border: THEME.goldBright,
+        size: wide ? 12 : 13,
+        width: wide ? 50 : 54,
+        height: wide ? 20 : 22,
+      });
+      if (!reducedMotion()) {
+        tween(pill)
+          .repeatForever(
+            tween(pill)
+              .to(0.42, { scale: new Vec3(1.16, 1.16, 1) })
+              .to(0.42, { scale: new Vec3(1, 1, 1) }),
+          )
+          .start();
+      }
     }
   }
 
@@ -332,8 +376,8 @@ export abstract class ClimbingView extends TableView {
     for (const p of players) {
       const side = this.slot(p.seat).side;
       const isMe = p.seat === me?.seat;
-      const pileX = isMe ? 0 : side === 'left' ? (wide ? -238 : -170) : wide ? 238 : 170;
-      const pileY = isMe ? (wide ? -22 : -44) : wide ? 56 : 114;
+      const pileX = isMe ? 0 : side === 'left' ? (wide ? -246 : -148) : wide ? 246 : 148;
+      const pileY = isMe ? (wide ? 14 : -10) : wide ? 54 : 116;
 
       if (p.passed) {
         badge(this.playLayer, '不出', pileX, pileY, {
@@ -372,8 +416,9 @@ export abstract class ClimbingView extends TableView {
         this.cards &&
         this.cards.length > 0,
     );
+    const landlordSelf = this.isLandlordSelf();
     const sig = visible
-      ? JSON.stringify([wide, hy, this.cards!.map(encodeCard)])
+      ? JSON.stringify([wide, hy, landlordSelf, this.cards!.map(encodeCard)])
       : '';
     if (sig === this.drawnHandSig) {
       this.updateSelectionVisuals();
@@ -421,6 +466,16 @@ export abstract class ClimbingView extends TableView {
         const cx = startX + idx * row.step;
         const code = encodeCard(value);
         const cardNode = card(this.hand, cx, row.y, row.w, value);
+        if (landlordSelf && row.rowIdx === 0 && idx === row.cards.length - 1) {
+          badge(cardNode, '地主', row.w * 0.2, h * 0.36, {
+            fill: '#8e221b',
+            textFill: THEME.goldBright,
+            border: THEME.gold,
+            size: 11,
+            width: 36,
+            height: 18,
+          });
+        }
         const hl = rect(cardNode, 0, 0, row.w, h, THEME.gold, 8, 0, THEME.goldBright, 3);
         hl.active = false;
         this.cardItems.push({

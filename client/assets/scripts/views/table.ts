@@ -598,6 +598,18 @@ export class TableView {
     return this.state?.phase === 'BETTING';
   }
 
+  protected dockWidth(wide: boolean): number {
+    return wide ? 860 : 734;
+  }
+
+  protected emojiPos(wide: boolean): [number, number] {
+    return [wide ? 464 : 306, wide ? -214 : -442 - getViewport().edge];
+  }
+
+  protected topGameTag(): string {
+    return '';
+  }
+
   protected drawExtraSeatMarks(_layer: Node, _player: any, _r: number, _wide: boolean) {}
 
   protected opponentSlots(count: number, wide: boolean): SeatSlot[] {
@@ -738,8 +750,9 @@ export class TableView {
 
       const progressText = handNo > 0 ? `第 ${handNo}/${totalHands} 局` : `共 ${totalHands} 局`;
       label(bar, progressText, -320, 0, 21, THEME.text, { bold: true, maxWidth: 140 });
-      if (rule235) {
-        badge(bar, '235 规则', -204, 0, {
+      const topTag = this.topGameTag() || (rule235 ? '235 规则' : '');
+      if (topTag) {
+        badge(bar, topTag, -204, 0, {
           fill: '#402a0d',
           textFill: THEME.gold,
           border: THEME.goldDim,
@@ -810,14 +823,15 @@ export class TableView {
     onTap(codePill, () => this.actions.invite());
 
     const progressText = handNo > 0 ? `${handNo}/${totalHands} 局` : `共 ${totalHands} 局`;
-    label(bar, progressText, -74, rule235 ? 11 : 0, 23, THEME.text, { bold: true, maxWidth: 128 });
-    if (rule235) {
-      badge(bar, '235', -74, -17, {
+    const topTag = this.topGameTag() || (rule235 ? '235' : '');
+    label(bar, progressText, -74, topTag ? 11 : 0, 23, THEME.text, { bold: true, maxWidth: 128 });
+    if (topTag) {
+      badge(bar, topTag, -74, -17, {
         fill: '#402a0d',
         textFill: THEME.gold,
         border: THEME.goldDim,
-        size: 15,
-        width: 64,
+        size: 14,
+        width: Math.max(64, topTag.length * 16 + 22),
         height: 22,
       });
     }
@@ -1579,14 +1593,15 @@ export class TableView {
 
     const cooling = this.emojiCooldownUntil > Date.now();
     const open = this.menu === 'emoji';
+    const [emojiX, emojiY] = this.emojiPos(wide);
     this.part(this.bar, 'emoji', [open, cooling], (layer) => {
       const face = button(layer, {
         name: 'emoji',
         text: '',
         icon: 'smile',
         hotkey: wide && !cooling ? 'E' : undefined,
-        x: wide ? 464 : 306,
-        y: wide ? -214 : -442 - edge,
+        x: emojiX,
+        y: emojiY,
         width: wide ? 64 : 78,
         height: wide ? 64 : 78,
         radius: wide ? 18 : 22,
@@ -1603,7 +1618,7 @@ export class TableView {
 
     // Bottom Control Dock surface
     const myTurn = this.isTurnPhase() && turnSeat === me.seat;
-    const dockW = wide ? 860 : 734;
+    const dockW = this.dockWidth(wide);
     this.part(this.bar, 'dock', myTurn, (layer) => {
       panel(layer, 0, 0, dockW, wide ? 92 : 154, {
         fill: '#071b14',

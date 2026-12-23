@@ -17,6 +17,10 @@ export class PdkView extends ClimbingView {
     return 16;
   }
 
+  protected override topGameTag(): string {
+    return '跑得快';
+  }
+
   private nextIsSingle(seat: number): boolean {
     const seats = this.players().map((p) => p.seat);
     if (seats.length < 2) return false;
@@ -150,17 +154,16 @@ export class PdkView extends ClimbingView {
     const status: DockStatus = { text: '', fill: THEME.muted };
 
     if (phase === 'DEALING') {
-      status.text = '正在发牌…';
-      return { status, buttons: [] };
+      return { status: this.idleDockStatus('正在发牌…', wide), buttons: [] };
     }
     if (phase === 'SETTLING') {
-      status.text = '本局结算中…';
-      status.fill = THEME.goldBright;
-      return { status, buttons: [] };
+      return { status: this.idleDockStatus('本局结算中…', wide, true), buttons: [] };
     }
     if (!myTurn) {
-      status.text = `等待 ${turnPlayer?.nickname ?? '对手'} 出牌…`;
-      return { status, buttons: [] };
+      return {
+        status: this.idleDockStatus(`等待 ${turnPlayer?.nickname ?? '对手'} 出牌…`, wide),
+        buttons: [],
+      };
     }
 
     const opts = this.currentOptions();
@@ -225,9 +228,9 @@ export class PdkView extends ClimbingView {
       status,
       buttons: actions.map((act, i) => ({
         ...act,
-        x: (i - 1.5) * (wide ? 196 : 172),
+        x: (i - 1.5) * (wide ? 170 : 172),
         y: wide ? -10 : -14,
-        width: wide ? 176 : 158,
+        width: wide ? 160 : 158,
         height: wide ? 56 : 86,
         radius: 14,
         size: wide ? 22 : 27,

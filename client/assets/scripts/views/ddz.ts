@@ -1,9 +1,9 @@
-import { Node } from 'cc';
+import { Graphics, Node } from 'cc';
 import { analyzeDdzPlay, DDZ_PATTERN_NAMES, findDdzBeatingPlays } from '../shared/ddz-evaluate';
 import type { Card, SettleMessage } from '../shared/protocol';
 import { card, decodeCards } from '../widgets/pieces';
 import { sfx } from '../widgets/sound';
-import { badge, panel, THEME, type ButtonOptions } from '../widgets/ui';
+import { badge, color, node, panel, THEME, type ButtonOptions } from '../widgets/ui';
 import { ClimbingView } from './climbing';
 import type { DockStatus } from './table';
 
@@ -15,6 +15,14 @@ export class DdzView extends ClimbingView {
 
   protected override cardsPerPlayer(): number {
     return 17;
+  }
+
+  protected override topGameTag(): string {
+    return '斗地主';
+  }
+
+  protected override isLandlordSelf(): boolean {
+    return this.state?.phase !== 'WAITING' && this.state?.landlordSeat === this.me()?.seat;
   }
 
   protected override onGameMessage(type: string, payload: any): boolean {
@@ -87,13 +95,13 @@ export class DdzView extends ClimbingView {
   protected override drawExtraSeatMarks(layer: Node, player: any, r: number, wide: boolean) {
     const { phase, landlordSeat } = this.state;
     if (phase !== 'WAITING' && landlordSeat === player.seat) {
-      badge(layer, '地主', -r + 4, r - 4, {
+      badge(layer, '地主', -r + 2, r - (wide ? 14 : 16), {
         fill: '#8e221b',
         textFill: THEME.goldBright,
         border: THEME.gold,
-        size: wide ? 14 : 16,
-        width: wide ? 50 : 56,
-        height: wide ? 24 : 26,
+        size: wide ? 13 : 14,
+        width: wide ? 46 : 50,
+        height: wide ? 22 : 24,
       });
     }
     if (phase === 'BIDDING' && player.bid >= 0) {
@@ -114,25 +122,31 @@ export class DdzView extends ClimbingView {
     const key = waiting ? null : [phase, board, bid, multiplier];
     this.part(this.center, 'ddz-kitty', key, (layer) => {
       if (waiting) return;
-      const tray = panel(layer, potX, potY + (wide ? 4 : -4), wide ? 268 : 284, wide ? 68 : 74, {
+      const tray = panel(layer, potX, potY, wide ? 324 : 336, wide ? 72 : 78, {
         fill: '#06251b',
-        alpha: 215,
+        alpha: 222,
         radius: 18,
         border: THEME.goldDim,
-        borderAlpha: 170,
+        borderAlpha: 175,
         shadow: true,
       });
       const kitty = board.length === 3 ? decodeCards(board) : null;
-      const cw = wide ? 36 : 38;
+      const cw = wide ? 40 : 42;
       for (let i = 0; i < 3; i++) {
-        card(tray, -68 + i * 44, 0, cw, kitty ? kitty[i] : undefined, 0, { cornerOnly: true });
+        card(tray, -108 + i * 48, 0, cw, kitty ? kitty[i] : undefined, 0, { cornerOnly: true });
       }
-      badge(tray, `${bid > 0 ? `${bid}分` : '叫分'} · ×${Math.max(1, multiplier)}`, 80, 0, {
+      const sep = node(tray, 22, 0).addComponent(Graphics);
+      sep.strokeColor = color(THEME.goldDim, 120);
+      sep.lineWidth = 1.5;
+      sep.moveTo(0, -19);
+      sep.lineTo(0, 19);
+      sep.stroke();
+      badge(tray, `${bid > 0 ? `${bid}分` : '叫分'} · ×${Math.max(1, multiplier)}`, 92, 0, {
         fill: THEME.panel,
         textFill: THEME.goldBright,
         border: THEME.gold,
         size: wide ? 15 : 17,
-        width: wide ? 104 : 112,
+        width: wide ? 114 : 118,
         height: wide ? 32 : 36,
       });
     });
@@ -148,21 +162,28 @@ export class DdzView extends ClimbingView {
     const status: DockStatus = { text: '', fill: THEME.muted };
 
     if (phase === 'DEALING') {
-      status.text = this.state.landlordSeat >= 0 ? '翻开底牌中…' : '正在发牌…';
-      return { status, buttons: [] };
+      return {
+        status: this.idleDockStatus(
+          this.state.landlordSeat >= 0 ? '翻开底牌中…' : '正在发牌…',
+          wide,
+          this.state.landlordSeat >= 0,
+        ),
+        buttons: [],
+      };
     }
     if (phase === 'SETTLING') {
-      status.text = '本局结算中…';
-      status.fill = THEME.goldBright;
-      return { status, buttons: [] };
+      return { status: this.idleDockStatus('本局结算中…', wide, true), buttons: [] };
     }
 
     if (phase === 'BIDDING') {
-      status.text = myTurn
-        ? '请叫分（分数最高者坐地主）'
-        : `等待 ${turnPlayer?.nickname ?? '对手'} 叫分…`;
-      status.fill = myTurn ? THEME.goldBright : THEME.muted;
-      if (!myTurn) return { status, buttons: [] };
+      if (!myTurn) {
+        return {
+          status: this.idleDockStatus(`等待 ${turnPlayer?.nickname ?? '对手'} 叫分…`, wide),
+          buttons: [],
+        };
+      }
+      status.text = '请叫分（分数最高者坐地主）';
+      status.fill = THEME.goldBright;
       const choices: { score: 0 | 1 | 2 | 3; text: string; fill: string }[] = [
         { score: 0, text: '不叫', fill: THEME.panelSoft },
         { score: 1, text: '1 分', fill: THEME.secondary },
@@ -175,9 +196,9 @@ export class DdzView extends ClimbingView {
           name: `bid${c.score}`,
           text: c.text,
           hotkey: String(c.score),
-          x: (i - 1.5) * (wide ? 196 : 172),
+          x: (i - 1.5) * (wide ? 170 : 172),
           y: wide ? -10 : -14,
-          width: wide ? 176 : 158,
+          width: wide ? 160 : 158,
           height: wide ? 56 : 86,
           radius: 14,
           size: wide ? 22 : 27,
@@ -194,8 +215,10 @@ export class DdzView extends ClimbingView {
 
     // PLAYING phase
     if (!myTurn) {
-      status.text = `等待 ${turnPlayer?.nickname ?? '对手'} 出牌…`;
-      return { status, buttons: [] };
+      return {
+        status: this.idleDockStatus(`等待 ${turnPlayer?.nickname ?? '对手'} 出牌…`, wide),
+        buttons: [],
+      };
     }
     const sel = this.selectedCards();
     const check = sel.length > 0 ? this.validateSelection(sel) : { valid: false, label: '' };
@@ -249,9 +272,9 @@ export class DdzView extends ClimbingView {
       status,
       buttons: actions.map((act, i) => ({
         ...act,
-        x: (i - 1.5) * (wide ? 196 : 172),
+        x: (i - 1.5) * (wide ? 170 : 172),
         y: wide ? -10 : -14,
-        width: wide ? 176 : 158,
+        width: wide ? 160 : 158,
         height: wide ? 56 : 86,
         radius: 14,
         size: wide ? 22 : 27,
