@@ -83,7 +83,7 @@ export class Table extends BaseTable<ZjhPlayCommand> {
 
   protected onReconnect(member: Member): void {
     const held = this.hand?.players.find((p) => p.seat === member.seat);
-    if (held?.looked && !this.hand!.result) {
+    if (held?.looked) {
       this.options.io.send(member.playerId, 'hand', { cards: held.cards });
     }
   }

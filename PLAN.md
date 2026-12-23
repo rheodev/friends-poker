@@ -218,7 +218,7 @@ WAITING ──开始──> DEALING ──> BETTING ⇄ COMPARING
 | 接口 | 请求 | 返回 |
 |---|---|---|
 | `POST /api/guest` | `nickname, avatar` | `playerId, token` |
-| `POST /api/rooms` | `hands, rule235` | `code, roomId` |
+| `POST /api/rooms` | `hands, rule235`，可选 `requestId`：同一玩家 5 分钟内重复提交时返回同一房间 | `code, roomId` |
 | `GET /api/rooms/:code` | 无 | `roomId` |
 | `GET /healthz` | 无 | 服务状态 |
 
@@ -261,7 +261,7 @@ WAITING ──开始──> DEALING ──> BETTING ⇄ COMPARING
 | 玩家 | `playerId, seat, nickname, avatar, online, ready, looked, status, bet, score` |
 
 - `status`：`spectating`、`active`、`folded`、`lost`。
-- `deadline` 是服务端时间戳，客户端用服务端时间差校准倒计时。
+- `deadline` 是服务端时间戳，下注和结算阶段有效，客户端用服务端时间差校准倒计时。
 - **手牌不得写入公共状态。** 测试会检查这一点。
 
 ### 6.5 错误码
@@ -331,7 +331,7 @@ CREATE TABLE hand_score (
 
 1. 断线后标记为离线，座位保留 60 秒，操作倒计时不暂停。
 2. 客户端自动重试，页面切回前台时立即检查连接。
-3. 重连后同步公共状态，已看牌的玩家补发手牌。
+3. 重连后同步公共状态，已看牌的玩家补发手牌；结算阶段还会补发本局结果。
 4. 超过 60 秒后，如果仍在局中则弃牌，后续局不再参与。
 5. 玩家之后用同一 token 回到房间，可以恢复座位和积分，下一局参与。
 
@@ -396,6 +396,7 @@ CREATE TABLE hand_score (
 
 - 重连时跳过历史动画，直接显示最新状态。
 - 音效在首次点击后启用，可以关闭。
+- 低内存设备，或连续 6 秒明显掉帧时，自动减少桌布层次、粒子和飞行筹码。
 - 图片和音效只使用 CC0 或已获授权的素材，并记录来源。
 
 ## 11. 测试
@@ -432,7 +433,8 @@ CREATE TABLE hand_score (
 
 - 1 台 2 核 2 GB 云主机。
 - Docker Compose 运行 Caddy 和 Node.js 两个容器。
-- Caddy 提供静态文件、HTTPS 证书和 WSS 转发。
+- Caddy 提供静态文件、HTTPS 证书和 WSS 转发。带内容哈希的文件长期缓存，其余每次校验。
+- 引擎只打包用到的模块（`client/settings/v2/packages/engine.json`），使用音频、骨骼动画、遮罩等组件前要先勾选。
 - SQLite 使用持久化卷，每天通过 SQLite 备份命令生成副本，保留 14 天。
 - 发布会中断进行中的对局，应在无人游戏时进行。
 - 使用中国大陆服务器时，域名需要 ICP 备案。

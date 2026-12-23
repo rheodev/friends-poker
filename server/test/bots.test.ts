@@ -24,6 +24,7 @@ function playRoom(room: number) {
   db.createRoom(roomId, ids[0], {});
 
   let messages: Sent[] = [];
+  let owned: { to: string; handNo: number; cards: Card[] }[] = [];
   const hands: HandRecord[] = [];
   const passive = room % 10 === 0; // long hands, to reach the round-20 showdown
   const players = 2 + rand(5);
@@ -32,7 +33,10 @@ function playRoom(room: number) {
     totalHands: 20,
     rule235: room % 2 === 0,
     randomInt: rand,
-    onMessage: (m) => messages.push(m),
+    onMessage: (m) => {
+      messages.push(m);
+      if (m.type === 'hand') owned.push({ to: m.to!, handNo: t.state().handNo, cards: m.payload.cards });
+    },
     saveHand: (hand) => {
       db.saveHand(roomId, {
         ...hand,
@@ -44,7 +48,6 @@ function playRoom(room: number) {
 
   const stats = { showdowns: 0, compares: 0, rejected: 0 };
   let checkedHands = 0;
-  let owned = new Map<string, Card[]>();
   const attempt = (fn: () => void) => {
     try {
       fn();
@@ -57,15 +60,16 @@ function playRoom(room: number) {
   const audit = () => {
     const publicJson = JSON.stringify(t.state());
     expect(publicJson).not.toMatch(/"(cards|suit|rank|hands)"/);
-    for (const m of messages) {
-      if (m.type === 'hand') owned.set(m.to!, m.payload.cards);
-    }
+    // A return during the settlement resends cards of a hand that is already saved.
+    owned = owned.filter(({ to, handNo, cards }) => {
+      const saved = hands[handNo - 1];
+      if (!saved) return true;
+      const { seat } = saved.scores.find((s) => s.playerId === to)!;
+      expect(cards).toEqual(saved.cards.find((c) => c.seat === seat)!.cards);
+      return false;
+    });
     for (; checkedHands < hands.length; checkedHands++) {
       const saved = hands[checkedHands];
-      const seatOf = new Map(saved.scores.map((s) => [s.playerId, s.seat]));
-      const cardsOf = (seat: number) => saved.cards.find((c) => c.seat === seat)!.cards;
-      for (const [to, cards] of owned) expect(cards).toEqual(cardsOf(seatOf.get(to)!));
-      owned = new Map();
       expect(saved.scores.reduce((sum, s) => sum + s.delta, 0)).toBe(0);
     }
     const last = hands.at(-1);

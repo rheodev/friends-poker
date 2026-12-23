@@ -5,6 +5,8 @@ const REPLACED = 4100;
 const JOIN_TIMEOUT = 6000;
 const PING_EVERY = 4000;
 const PONG_TIMEOUT = 3000;
+/** After returning to the page the socket is often dead already, so find out sooner. */
+const RESUME_TIMEOUT = 2000;
 const MESSAGES = [
   'hand', 'reveal', 'compareResult', 'compared', 'settle', 'finalResult',
   'emoji', 'chat', 'gift', 'rematch', 'kicked', 'error',
@@ -25,13 +27,20 @@ export class Link {
   /** Bumped to ignore callbacks of abandoned connections. */
   private generation = 0;
   private attempts = 0;
+  /** Timed-out joins the server may still accept, replacing our own newer connection. */
+  private strays = 0;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private pong: ReturnType<typeof setTimeout> | null = null;
-  private readonly heartbeat = setInterval(() => this.check(), PING_EVERY);
+  private readonly heartbeat = setInterval(() => {
+    // Timers of a hidden page are throttled or frozen and would report false losses.
+    if (!document.hidden) this.check();
+  }, PING_EVERY);
   private readonly onVisible = () => {
-    if (document.visibilityState === 'visible') this.check();
+    this.clearPong();
+    if (!document.hidden) this.check(RESUME_TIMEOUT);
   };
   private readonly onOnline = () => this.check();
+  private readonly onOffline = () => this.room && this.lost(this.generation);
   private closed = false;
 
   constructor(
@@ -40,11 +49,8 @@ export class Link {
   ) {
     document.addEventListener('visibilitychange', this.onVisible);
     window.addEventListener('online', this.onOnline);
+    window.addEventListener('offline', this.onOffline);
     void this.join();
-  }
-
-  get online() {
-    return this.room !== null;
   }
 
   send(type: string, payload: object = {}) {
@@ -57,15 +63,16 @@ export class Link {
     this.generation++;
     clearInterval(this.heartbeat);
     if (this.retry) clearTimeout(this.retry);
-    if (this.pong) clearTimeout(this.pong);
+    this.clearPong();
     document.removeEventListener('visibilitychange', this.onVisible);
     window.removeEventListener('online', this.onOnline);
+    window.removeEventListener('offline', this.onOffline);
     void this.room?.leave();
     this.room = null;
   }
 
   /** Retries at once when offline; otherwise verifies the socket still answers. */
-  check() {
+  check(timeout = PONG_TIMEOUT) {
     if (this.closed) return;
     if (!this.room) {
       if (this.retry) {
@@ -77,11 +84,13 @@ export class Link {
     }
     if (this.pong) return;
     const generation = this.generation;
-    this.pong = setTimeout(() => this.lost(generation), PONG_TIMEOUT);
-    this.room.ping(() => {
-      if (this.pong) clearTimeout(this.pong);
-      this.pong = null;
-    });
+    this.pong = setTimeout(() => this.lost(generation), timeout);
+    this.room.ping(() => this.clearPong());
+  }
+
+  private clearPong() {
+    if (this.pong) clearTimeout(this.pong);
+    this.pong = null;
   }
 
   private async join() {
@@ -96,7 +105,12 @@ export class Link {
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             // A join that completes late must not keep a second connection open.
-            pending.then((late: any) => late.leave(), () => {});
+            this.strays++;
+            const settled = () => setTimeout(() => this.strays--, 5000);
+            pending.then((late: any) => {
+              void late.leave();
+              settled();
+            }, settled);
             reject(new Error('timeout'));
           }, JOIN_TIMEOUT);
         }),
@@ -127,7 +141,7 @@ export class Link {
     room.onStateChange((state: any) => current() && this.events.state(state.toJSON()));
     room.onLeave((code: number) => {
       if (!current()) return;
-      if (code === REPLACED) this.finish('replaced');
+      if (code === REPLACED && !this.strays) this.finish('replaced');
       else this.lost(generation);
     });
   }
@@ -135,8 +149,7 @@ export class Link {
   private lost(generation: number) {
     if (generation !== this.generation || this.closed) return;
     this.generation++;
-    if (this.pong) clearTimeout(this.pong);
-    this.pong = null;
+    this.clearPong();
     this.room?.connection.close();
     this.room = null;
     this.events.offline();

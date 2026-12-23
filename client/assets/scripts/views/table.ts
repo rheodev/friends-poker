@@ -1,10 +1,11 @@
-import { Graphics, Label, Node, tween, UITransform, Vec3 } from 'cc';
+import { Graphics, isValid, Label, Node, Tween, tween, UITransform, Vec3 } from 'cc';
 import type { EventTouch } from 'cc';
 import { LEVELS, MAX_SEATS, type Card, type ErrorCode, type SettleMessage } from '../shared/protocol';
-import { getViewport, resetCursor } from '../widgets/layout';
+import { getViewport } from '../widgets/layout';
+import { quality } from '../widgets/quality';
 import qrcode from 'qrcode-generator';
 import { avatar, card, chip, chipColor, chipStack, drawPokerTable, fly, handRankInfo, type HandTier,
-  setTableTheme, tableTheme, TABLE_THEMES } from '../widgets/pieces';
+  releaseEffect, setTableTheme, tableTheme, TABLE_THEMES, takeEffect } from '../widgets/pieces';
 import { sfx } from '../widgets/sound';
 import {
   animations,
@@ -21,9 +22,11 @@ import {
   rect,
   reducedMotion,
   ring,
+  section,
   setOpacity,
   THEME,
   toggleAnimations,
+  type ButtonOptions,
 } from '../widgets/ui';
 
 const EMOJIS = ['👍', '😂', '😎', '😭', '😡', '🤔', '🔥', '🍀'];
@@ -128,11 +131,33 @@ interface HandRecord {
   myDelta: number;
 }
 
+export interface DockStatus {
+  text: string;
+  fill: string;
+  x?: number;
+  y?: number;
+  size?: number;
+  bold?: boolean;
+  maxWidth?: number;
+}
+
+export interface SeatCards {
+  shown?: Card[];
+  backs?: boolean;
+  looked?: boolean;
+  /** Community cards that complete a shown hand. */
+  board?: number[];
+}
+
 export type BubbleTone = 'call' | 'raise' | 'gold' | 'muted';
 
 export class TableView {
   protected readonly bg: Node;
   protected readonly stage: Node;
+  private readonly top: Node;
+  protected readonly center: Node;
+  private readonly seats: Node;
+  private readonly bar: Node;
   protected readonly hand: Node;
   protected readonly fx: Node;
   protected readonly menuLayer: Node;
@@ -152,18 +177,20 @@ export class TableView {
   protected settleEndsAt = 0;
   protected history: HandRecord[] = [];
   private readonly shownStacks = new Map<number, number>();
-  protected clockOffset = 0;
+  private clockOffset = -Infinity;
 
-  protected countdown: Graphics | null = null;
-  protected countdownLabel: Label | null = null;
-  protected countdownIsMe = false;
-  private turnHint: { label: Label; text: string } | null = null;
-  protected settleStatusLabel: Label | null = null;
-  protected emojiCooldownLabel: Label | null = null;
-  protected lastTickSecond = -1;
+  private lastTickSecond = -1;
+  /** Live texts and the countdown ring, updated each frame without redrawing their part. */
+  private readonly tickers = new Map<string, (now: number) => void>();
   protected potNode: Node | null = null;
-  protected drawn = '';
   protected drawnHand = '';
+  private shownMenu = '';
+  private menuOpening = false;
+  private social: { mode: 'gift' | 'manage'; confirm: string } | null = null;
+
+  private offline = false;
+  /** The last submitted action, locked until the server answers with a changed state. */
+  private pending: { key: string; until: number } | null = null;
 
   constructor(
     protected readonly root: Node,
@@ -172,6 +199,10 @@ export class TableView {
     this.bg = node(root, 0, 0, 0, 0, 'layer-bg');
     drawPokerTable(this.bg);
     this.stage = node(root, 0, 0, 0, 0, 'layer-stage');
+    this.top = node(this.stage, 0, 0, 0, 0, 'top');
+    this.center = node(this.stage, 0, 0, 0, 0, 'center');
+    this.seats = node(this.stage, 0, 0, 0, 0, 'seats');
+    this.bar = node(this.stage, 0, 0, 0, 0, 'bar');
     this.hand = node(root, 0, 0, 0, 0, 'layer-hand');
     this.fx = node(root, 0, 0, 0, 0, 'layer-fx');
     this.menuLayer = node(root, 0, 0, 0, 0, 'layer-menu');
@@ -181,51 +212,72 @@ export class TableView {
 
   /** Rebuilds table geometry cleanly when resizing between PC landscape and H5 portrait. */
   relayout() {
-    resetCursor();
+    this.drawTable();
+    this.refresh();
+  }
+
+  private drawTable() {
     this.bg.destroyAllChildren();
     drawPokerTable(this.bg);
+  }
+
+  /** Drops running effects and shows the latest state, e.g. after returning from the background. */
+  refresh() {
+    this.clearEffects();
+    this.drawnHand = '';
+    this.render();
+  }
+
+  private clearEffects() {
+    // Deals and sounds still waiting for their turn are tweens on the layer itself.
+    Tween.stopAllByTarget(this.fx);
     this.fx.destroyAllChildren();
     this.overlay.destroyAllChildren();
-    this.drawn = '';
-    this.drawnHand = '';
+  }
+
+  /** Keeps the table readable but refuses actions until `resync`. */
+  setOffline() {
+    this.offline = true;
+    if (this.menu === 'raise' || this.menu === 'compare') this.menu = '';
     this.render();
   }
 
   /** After (re)joining, show the latest state without replaying animations. */
   resync() {
+    this.offline = false;
+    this.pending = null;
     this.state = null;
     this.cards = null;
     this.settle = null;
-    this.drawn = this.drawnHand = '';
+    this.drawnHand = '';
     this.shownStacks.clear();
     this.menu = '';
     this.showRules = false;
     this.leaveConfirm = false;
     this.foldConfirmUntil = 0;
     this.settleEndsAt = 0;
-    this.countdown = null;
-    this.countdownLabel = null;
-    this.settleStatusLabel = null;
-    this.emojiCooldownLabel = null;
+    this.clockOffset = -Infinity;
     this.lastTickSecond = -1;
-    this.fx.destroyAllChildren();
+    this.clearEffects();
     this.menuLayer.destroyAllChildren();
-    this.overlay.destroyAllChildren();
   }
 
   setState(state: any) {
     const previous = this.state;
     this.state = state;
     if (!previous || previous.serverTime !== state.serverTime) {
-      this.clockOffset = state.serverTime - Date.now();
+      // A delayed update only makes the server clock look late, so the largest sample is the best.
+      this.clockOffset = Math.max(this.clockOffset, state.serverTime - Date.now());
     }
     if (previous && previous.handNo !== state.handNo) {
       this.onHandChanged(state.handNo);
     }
-    if (state.phase === 'SETTLING' && previous?.phase !== 'SETTLING') {
-      this.settleEndsAt = Date.now() + 8000;
-    } else if (state.phase !== 'SETTLING') {
+    if (state.phase !== 'SETTLING') {
       this.settleEndsAt = 0;
+    } else if (state.deadline) {
+      this.settleEndsAt = state.deadline - this.clockOffset;
+    } else if (previous?.phase !== 'SETTLING') {
+      this.settleEndsAt = Date.now() + 8000;
     }
     if (this.topBetConfirmUntil) {
       const me = this.me();
@@ -239,6 +291,7 @@ export class TableView {
       this.foldConfirmUntil = 0;
       this.lastTickSecond = -1;
     }
+    if (this.pending && this.pending.key !== this.actionKey()) this.pending = null;
     this.onStateChanged(previous, state);
     this.render();
     if (previous) this.animate(previous, state);
@@ -268,11 +321,14 @@ export class TableView {
       case 'compared':
         this.showDuel(payload);
         return;
-      case 'settle':
+      case 'settle': {
+        // A live settlement arrives just before its state; one resent after rejoining comes later.
+        const live = this.state && this.state.phase !== 'SETTLING';
         this.settle = { ...payload, handNo: this.state?.handNo };
         this.recordHand(payload);
-        this.showWin(payload);
+        if (live) this.showWin(payload);
         break;
+      }
       case 'emoji':
         this.showEmoji(payload.seat, EMOJIS[payload.id % EMOJIS.length]);
         return;
@@ -289,9 +345,10 @@ export class TableView {
         }
         return;
       case 'error': {
+        this.pending = null;
         const text = ERRORS[payload.code as ErrorCode];
         if (text) this.toast(text);
-        return;
+        break;
       }
     }
     this.render();
@@ -325,13 +382,13 @@ export class TableView {
         if (others.length > 0 && others.every((p) => p.ready)) {
           sfx.unlock();
           sfx.play('tap');
-          this.actions.send('start');
+          this.submit('start');
           return true;
         }
       } else {
         sfx.unlock();
         sfx.play('tap');
-        this.actions.send('ready', { value: !me.ready });
+        this.submit('ready', { value: !me.ready });
         return true;
       }
       return false;
@@ -366,7 +423,7 @@ export class TableView {
     const lower = key.toLowerCase();
     if ((lower === 'l' || lower === 'k') && phase === 'BETTING' && me.status === 'active' && !me.looked) {
       sfx.unlock();
-      this.actions.send('look');
+      this.submit('look');
       return true;
     }
     if ((code === 'Space' || lower === 'c') && myTurn) {
@@ -405,6 +462,7 @@ export class TableView {
   }
 
   toast(text: string) {
+    if (document.hidden) return;
     const wide = this.isWide();
     const y = wide ? -66 : -96;
     this.toasts.destroyAllChildren();
@@ -432,9 +490,14 @@ export class TableView {
     tween(op).to(0.18, { opacity: 255 }).delay(1.5).to(0.22, { opacity: 0 }).start();
   }
 
-  /** Updates live radial turn timer, settle countdown, fold guard timeout, and emoji cooldown. */
+  /** Updates live countdowns and lets confirmations, cooldowns and unanswered actions expire. */
   tick() {
     const now = Date.now();
+
+    if (this.pending && now >= this.pending.until) {
+      this.pending = null;
+      this.render();
+    }
 
     // Expire fold confirmation guard cleanly
     if (this.topBetConfirmUntil && now >= this.topBetConfirmUntil) {
@@ -446,66 +509,54 @@ export class TableView {
       this.render();
     }
 
-    // Update emoji cooldown visual
-    if (this.emojiCooldownUntil > 0) {
-      const rem = this.emojiCooldownUntil - now;
-      if (rem <= 0) {
-        this.emojiCooldownUntil = 0;
-        this.render();
-      } else if (this.emojiCooldownLabel?.isValid) {
-        this.emojiCooldownLabel.string = `${Math.ceil(rem / 1000)}s`;
-      }
+    if (this.emojiCooldownUntil > 0 && now >= this.emojiCooldownUntil) {
+      this.emojiCooldownUntil = 0;
+      this.render();
     }
+    if (this.state) for (const update of this.tickers.values()) update(now);
+  }
 
-    // Update live settle countdown
-    if (this.settleStatusLabel?.isValid && this.settleEndsAt > 0 && this.state?.phase === 'SETTLING') {
-      if (this.state.handNo >= this.state.totalHands) {
-        this.settleStatusLabel.string = '本局结算 · 即将进入总结算';
-      } else {
-        const leftSec = Math.max(0, Math.ceil((this.settleEndsAt - now) / 1000));
-        this.settleStatusLabel.string = leftSec > 0 ? `本局结算 · ${leftSec}s 后开始下一局` : '准备发下一局…';
-      }
-    }
+  private turnLeft(now: number) {
+    return Math.max(0, this.state.deadline - (now + this.clockOffset));
+  }
 
-    // Active player turn countdown ring
-    const ringGraphics = this.countdown;
-    if (!ringGraphics?.isValid || !this.state) return;
-    const msLeft = Math.max(0, this.state.deadline - (now + this.clockOffset));
-    const ratio = Math.min(1, msLeft / ((this.state.turnSeconds || 20) * 1000));
-    const sec = Math.ceil(msLeft / 1000);
-    const urgent = sec <= 5 && msLeft > 0;
-    const arcR = this.isWide() ? 45 : 52;
+  private settleText() {
+    const { handNo, totalHands } = this.state;
+    if (handNo >= totalHands) return '本局结算 · 即将进入总结算';
+    const left = Math.ceil((this.settleEndsAt - Date.now()) / 1000);
+    return left > 0 ? `本局结算 · ${left}s 后开始下一局` : '准备发下一局…';
+  }
 
-    ringGraphics.clear();
-    ringGraphics.lineWidth = this.isWide() ? 6 : 7;
-    ringGraphics.strokeColor = color('#000000', 110);
-    ringGraphics.circle(0, 0, arcR);
-    ringGraphics.stroke();
+  /** Draws one independent part of the table; `ticker` keeps its live text current. */
+  protected part(
+    parent: Node,
+    name: string,
+    key: unknown,
+    draw: (layer: Node) => ((now: number) => void) | void,
+  ) {
+    return section(parent, name, key, (layer) => {
+      this.tickers.delete(name);
+      const ticker = draw(layer);
+      if (ticker) this.tickers.set(name, ticker);
+    });
+  }
 
-    const strokeHex = urgent ? THEME.coral : ratio < 0.45 ? THEME.amber : THEME.gold;
-    ringGraphics.lineWidth = this.isWide() ? 6 : 7;
-    ringGraphics.strokeColor = color(strokeHex);
-    ringGraphics.arc(0, 0, arcR, Math.PI / 2, Math.PI / 2 + Math.PI * 2 * ratio, true);
-    ringGraphics.stroke();
+  private actionKey() {
+    const { phase, handNo, turnSeq, hostSeat } = this.state;
+    const me = this.me();
+    return JSON.stringify([phase, handNo, turnSeq, hostSeat, me?.ready, me?.looked]);
+  }
 
-    if (this.countdownLabel?.isValid) {
-      this.countdownLabel.string = `${sec}s`;
-      this.countdownLabel.color = color(urgent ? THEME.coral : THEME.goldBright);
-    }
+  protected get blocked() {
+    return this.offline || !this.state || this.pending !== null;
+  }
 
-    if (this.turnHint?.label.isValid) {
-      const { label, text } = this.turnHint;
-      const message = sec > 0 ? `${text}  ·  ${sec} 秒` : '时间到，等待结果…';
-      if (label.string !== message) {
-        label.string = message;
-        label.color = color(sec <= 5 ? THEME.coral : THEME.goldBright);
-      }
-    }
-
-    if (this.countdownIsMe && urgent && sec !== this.lastTickSecond) {
-      this.lastTickSecond = sec;
-      sfx.play('tick');
-    }
+  /** Sends a game action once; repeats are ignored until the server answers. */
+  protected submit(type: string, payload: object = {}) {
+    if (this.blocked) return;
+    this.pending = { key: this.actionKey(), until: Date.now() + 3000 };
+    this.actions.send(type, payload);
+    this.render();
   }
 
   protected isWide(): boolean {
@@ -517,7 +568,7 @@ export class TableView {
   }
 
   protected handY(): number {
-    return this.isWide() ? -168 : -246;
+    return this.isWide() ? -168 : -246 - getViewport().edge;
   }
 
   protected cardsPerPlayer(): number {
@@ -539,7 +590,8 @@ export class TableView {
   /** Computes balanced clockwise seat coordinates adapted to the active player count. */
   protected slot(seat: number): SeatSlot {
     const wide = this.isWide();
-    const selfSlot = wide ? LANDSCAPE_SELF : PORTRAIT_SELF;
+    const { edge } = getViewport();
+    const selfSlot = wide ? LANDSCAPE_SELF : { ...PORTRAIT_SELF, y: PORTRAIT_SELF.y - edge };
     const me = this.me();
     const mySeat = me?.seat ?? 0;
     if (seat === mySeat) return selfSlot;
@@ -550,8 +602,9 @@ export class TableView {
     const index = opponents.findIndex((p) => p.seat === seat);
     const count = Math.min(5, Math.max(1, opponents.length));
     const list = this.opponentSlots(count, wide);
-    if (index >= 0 && index < list.length) return list[index];
-    return list[0];
+    const slot = list[index] ?? list[0];
+    // The portrait oval grows with the screen, so its seats spread around the same centre.
+    return edge ? { ...slot, y: Math.round(155 + (slot.y - 155) * (1 + edge / 850)) } : slot;
   }
 
   protected position(seat: number): [number, number] {
@@ -566,6 +619,7 @@ export class TableView {
       this.showRules = false;
       this.leaveConfirm = false;
     }
+    this.social = null;
     this.render();
   }
 
@@ -618,47 +672,15 @@ export class TableView {
     if (this.history.length > 20) this.history.pop();
   }
 
-  protected extraRenderKey(): unknown[] {
-    return [];
-  }
+  protected beforeRender() {}
 
   protected render() {
-    if (!this.state) return;
-    const { serverTime, ...visible } = this.state;
-    const vp = getViewport();
-    const foldArmed = this.foldConfirmUntil > Date.now();
-    const emojiCooling = this.emojiCooldownUntil > Date.now();
-    const key = JSON.stringify([
-      vp.mode,
-      visible,
-      this.settle,
-      this.menu,
-      this.showRules,
-      this.leaveConfirm,
-      foldArmed,
-      this.topBetConfirmUntil,
-      emojiCooling,
-      this.history.length,
-      this.cards,
-      sfx.enabled, sfx.music, sfx.vibration, animations, tableTheme.id,
-      ...this.extraRenderKey(),
-    ]);
-    if (key === this.drawn) return;
-    this.drawn = key;
-    resetCursor();
-    this.stage.destroyAllChildren();
-    this.menuLayer.destroyAllChildren();
-    this.countdown = null;
-    this.countdownLabel = null;
-    this.countdownIsMe = false;
-    this.turnHint = null;
-    this.settleStatusLabel = null;
-    this.emojiCooldownLabel = null;
-    this.potNode = null;
-
+    // Hidden pages run no frames, so replaced nodes would pile up; `refresh` draws on return.
+    if (!this.state || document.hidden) return;
+    this.beforeRender();
     this.renderTop();
     this.renderCenter();
-    for (const player of this.players()) this.renderSeat(player);
+    this.renderSeats();
     this.renderHand();
     this.renderBar();
     this.renderMenu();
@@ -666,11 +688,17 @@ export class TableView {
   }
 
   private renderTop() {
+    const { code, handNo, totalHands, rule235 } = this.state;
+    const key = [code, handNo, totalHands, rule235, this.menu === 'history', this.menu === 'settings'];
+    this.part(this.top, 'hud', key, (layer) => this.drawTop(layer));
+  }
+
+  private drawTop(layer: Node) {
     const wide = this.isWide();
     const { code, handNo, totalHands, rule235 } = this.state;
 
     if (wide) {
-      const bar = panel(this.stage, 0, 324, 1216, 56, {
+      const bar = panel(layer, 0, 324, 1216, 56, {
         fill: THEME.panel,
         alpha: 225,
         radius: 18,
@@ -743,7 +771,7 @@ export class TableView {
     }
 
     // Portrait H5 Top HUD
-    const bar = panel(this.stage, 0, 616, 718, 76, {
+    const bar = panel(layer, 0, 616 + getViewport().edge, 718, 76, {
       fill: THEME.panel,
       alpha: 225,
       radius: 22,
@@ -814,62 +842,77 @@ export class TableView {
   }
 
   private renderCenter() {
+    const [potX, potY] = this.potPos();
+    const { phase, handNo, pot, code, baseStake, turnSeconds, hostSeat } = this.state;
+    const waiting = phase === 'WAITING';
+    const players = this.players().filter((p) => p.online);
+    const ready = players.filter((p) => p.ready || p.seat === hostSeat).length;
+    const notice = waiting && [handNo > 0, code, baseStake, turnSeconds, players.length, ready];
+    this.part(this.center, 'notice', notice, (layer) => {
+      if (waiting) this.drawNotice(layer, players.length, ready);
+    });
+    this.potNode = this.part(this.center, 'pot', waiting ? null : pot, (layer) => {
+      if (!waiting) this.drawPot(layer);
+    });
+    this.potNode.setPosition(potX, potY + 6);
+    this.renderCenterExtra(waiting, potX, potY, this.isWide());
+  }
+
+  private drawNotice(layer: Node, online: number, readyCount: number) {
     const wide = this.isWide();
     const [potX, potY] = this.potPos();
-    const { phase, handNo, pot, code } = this.state;
-
-    if (phase === 'WAITING') {
-      const players = this.players().filter((p) => p.online);
-      if (handNo > 0) {
-        const box = panel(this.stage, potX, potY, wide ? 400 : 440, wide ? 110 : 128, {
-          fill: THEME.panel,
-          alpha: 225,
-          radius: 22,
-          border: THEME.goldDim,
-        });
-        label(box, '对局暂停', 0, 20, wide ? 26 : 32, THEME.goldBright, { bold: true });
-        label(box, '在线人数不足 2 人，等待玩家回到牌桌', 0, -22, wide ? 19 : 22, THEME.muted, {
-          maxWidth: wide ? 360 : 400,
-        });
-        return;
-      }
-
-      const box = panel(this.stage, potX, wide ? 38 : potY - 26, wide ? 390 : 360, wide ? 130 : 144, {
+    const { handNo, code } = this.state;
+    if (handNo > 0) {
+      const box = panel(layer, potX, potY, wide ? 400 : 440, wide ? 110 : 128, {
         fill: THEME.panel,
-        alpha: 222,
+        alpha: 225,
         radius: 22,
         border: THEME.goldDim,
-        borderAlpha: 165,
       });
-      const readyCount = players.filter((p) => p.ready || p.seat === this.state.hostSeat).length;
-      label(box, `房号  ${code}`, 0, wide ? 36 : 40, wide ? 27 : 30, THEME.goldBright, { bold: true });
-      label(box, `每筹码 ${this.state.baseStake || 1} 分  ·  行动 ${this.state.turnSeconds || 20} 秒`, 0, wide ? -88 : -99, wide ? 19 : 22, THEME.text);
-      if (players.length < 2) {
-        label(box, '等待好友加入（2–6 人开局）', 0, -4, wide ? 19 : 21, THEME.text, { maxWidth: 340 });
-        label(box, '点击「邀请」分享二维码或链接', 0, wide ? -36 : -40, wide ? 17 : 19, THEME.muted, {
-          maxWidth: 340,
-        });
-      } else {
-        label(box, `已入座 ${players.length} 人 · 已准备 ${readyCount}/${players.length}`, 0, -4, wide ? 20 : 22, THEME.text, {
-          bold: true,
-          maxWidth: 340,
-        });
-        const allReady = readyCount === players.length;
-        label(
-          box,
-          allReady ? '全员就绪，等待房主开局' : '等待其他玩家点击准备',
-          0,
-          wide ? -38 : -42,
-          wide ? 18 : 19,
-          allReady ? THEME.gold : THEME.muted,
-          { maxWidth: 340 },
-        );
-      }
+      label(box, '对局暂停', 0, 20, wide ? 26 : 32, THEME.goldBright, { bold: true });
+      label(box, '在线人数不足 2 人，等待玩家回到牌桌', 0, -22, wide ? 19 : 22, THEME.muted, {
+        maxWidth: wide ? 360 : 400,
+      });
       return;
     }
 
-    // Active Pot Medallion
-    const potCard = panel(this.stage, potX, potY + 6, 256, wide ? 78 : 94, {
+    const box = panel(layer, potX, wide ? 38 : potY - 26, wide ? 390 : 360, wide ? 130 : 144, {
+      fill: THEME.panel,
+      alpha: 222,
+      radius: 22,
+      border: THEME.goldDim,
+      borderAlpha: 165,
+    });
+    label(box, `房号  ${code}`, 0, wide ? 36 : 40, wide ? 27 : 30, THEME.goldBright, { bold: true });
+    label(box, `每筹码 ${this.state.baseStake || 1} 分  ·  行动 ${this.state.turnSeconds || 20} 秒`, 0, wide ? -88 : -99, wide ? 19 : 22, THEME.text);
+    if (online < 2) {
+      label(box, '等待好友加入（2–6 人开局）', 0, -4, wide ? 19 : 21, THEME.text, { maxWidth: 340 });
+      label(box, '点击「邀请」分享二维码或链接', 0, wide ? -36 : -40, wide ? 17 : 19, THEME.muted, {
+        maxWidth: 340,
+      });
+    } else {
+      label(box, `已入座 ${online} 人 · 已准备 ${readyCount}/${online}`, 0, -4, wide ? 20 : 22, THEME.text, {
+        bold: true,
+        maxWidth: 340,
+      });
+      const allReady = readyCount === online;
+      label(
+        box,
+        allReady ? '全员就绪，等待房主开局' : '等待其他玩家点击准备',
+        0,
+        wide ? -38 : -42,
+        wide ? 18 : 19,
+        allReady ? THEME.gold : THEME.muted,
+        { maxWidth: 340 },
+      );
+    }
+  }
+
+  /** Pot medallion, drawn around the origin so the whole layer can pulse. */
+  private drawPot(layer: Node) {
+    const wide = this.isWide();
+    const { pot } = this.state;
+    const potCard = panel(layer, 0, 0, 256, wide ? 78 : 94, {
       fill: '#06251b',
       alpha: 205,
       radius: wide ? 39 : 47,
@@ -878,8 +921,6 @@ export class TableView {
       highlight: false,
       shadow: true,
     });
-    this.potNode = potCard;
-
     if (pot > 0) {
       const radius = wide ? 14 : 16;
       const g = potCard.getComponent(Graphics)!;
@@ -893,187 +934,124 @@ export class TableView {
       bold: true,
       maxWidth: 146,
     });
-
-    this.renderCenterExtra(potX, potY, wide);
   }
 
-  protected renderCenterExtra(potX: number, potY: number, wide: boolean) {
+  protected renderCenterExtra(waiting: boolean, potX: number, potY: number, wide: boolean) {
     const { phase, handNo, totalHands, round, level } = this.state;
-    let subText = `第 ${round} 轮  ·  单注 ${level}`;
-    let subBorder = THEME.border;
-    let subColor = THEME.text;
-    if (phase === 'COMPARING') {
-      subText = '正在比牌对决…';
-      subBorder = THEME.amber;
-      subColor = THEME.goldBright;
-    } else if (phase === 'SETTLING') {
-      const leftSec = this.settleEndsAt > 0 ? Math.max(1, Math.ceil((this.settleEndsAt - Date.now()) / 1000)) : 8;
-      subText = handNo >= totalHands ? '本局结算 · 即将进入总结算' : `本局结算 · ${leftSec}s 后开始下一局`;
-      subBorder = THEME.gold;
-      subColor = THEME.goldBright;
-    } else if (phase === 'DEALING') {
-      subText = '正在发牌…';
-    }
-    const statusPill = badge(this.stage, subText, potX, potY - (wide ? 58 : 74), {
-      fill: THEME.panel,
-      textFill: subColor,
-      border: subBorder,
-      size: wide ? 18 : 21,
-      width: Math.max(wide ? 230 : 270, subText.length * (wide ? 17 : 20) + 46),
-      height: wide ? 34 : 40,
-      alpha: 225,
+    const settling = phase === 'SETTLING';
+    const key = waiting ? null : [phase, round, level, handNo >= totalHands];
+    this.part(this.center, 'status', key, (layer) => {
+      if (waiting) return;
+      let subText = `第 ${round} 轮  ·  单注 ${level}`;
+      let subBorder = THEME.border;
+      let subColor = THEME.text;
+      if (phase === 'COMPARING') {
+        subText = '正在比牌对决…';
+        subBorder = THEME.amber;
+        subColor = THEME.goldBright;
+      } else if (settling) {
+        subText = this.settleText();
+        subBorder = THEME.gold;
+        subColor = THEME.goldBright;
+      } else if (phase === 'DEALING') {
+        subText = '正在发牌…';
+      }
+      const pill = badge(layer, subText, potX, potY - (wide ? 58 : 74), {
+        fill: THEME.panel,
+        textFill: subColor,
+        border: subBorder,
+        size: wide ? 18 : 21,
+        width: Math.max(wide ? 230 : 270, subText.length * (wide ? 17 : 20) + 46),
+        height: wide ? 34 : 40,
+        alpha: 225,
+      });
+      if (!settling) return;
+      const text = pill.getComponentInChildren(Label)!;
+      return () => { text.string = this.settleText(); };
     });
-    if (phase === 'SETTLING') {
-      this.settleStatusLabel = statusPill.getComponentInChildren(Label);
-    }
+  }
+
+  private renderSeats() {
+    const players = this.players();
+    const names = players.map((p) => `seat${p.seat}`);
+    for (const child of [...this.seats.children]) if (!names.includes(child.name)) child.destroy();
+    for (const player of players) this.renderSeat(player);
   }
 
   private renderSeat(player: any) {
     const wide = this.isWide();
     const me = this.me();
-    const isMe = player.seat === me?.seat;
-    const slot = this.slot(player.seat);
-    const { x, y, side } = slot;
+    const n = player.seat;
+    const isMe = n === me?.seat;
+    const { x, y, side } = this.slot(n);
     const { phase, dealerSeat, hostSeat, turnSeat } = this.state;
-    const seat = node(this.stage, x, y, 150, 150, `seat${player.seat}`);
-    const out = player.status === 'folded' || player.status === 'lost';
-    const isTurn = phase === 'BETTING' && turnSeat === player.seat;
-    const isWinner = Boolean(this.settle?.winners.includes(player.seat));
-    const isCompareTarget = this.menu === 'compare' && this.targets().includes(player.seat);
+    const name = `seat${n}`;
+    const seat = this.seats.children.find((c) => c.name === name && isValid(c, true)) ??
+      node(this.seats, 0, 0, 150, 150, name);
+    seat.setPosition(x, y);
+    const dim = player.status !== 'active' && player.status !== 'allin' || !player.online;
+    const isTurn = phase === 'BETTING' && turnSeat === n;
+    const isWinner = Boolean(this.settle?.winners.includes(n));
+    const isCompareTarget = this.menu === 'compare' && this.targets().includes(n);
     const r = wide ? (isMe ? 36 : 37) : isMe ? 42 : 44;
+    // Each part redraws on its own, so a turn change leaves the face, cards and bets alone.
+    const part = (id: string, key: unknown, draw: Parameters<TableView['part']>[3]) =>
+      this.part(seat, `${id}${n}`, [isMe, key], draw);
 
-    if (isWinner) {
-      ring(seat, 0, 0, r + 7, THEME.gold, 7, 255);
-    }
-
-    if (isTurn) {
-      ring(seat, 0, 0, r + 10, THEME.gold, 16, 38);
-      ring(seat, 0, 0, r + 11, THEME.goldBright, 2.5, 135);
-    }
-
-    avatar(seat, player.avatar, 0, 0, r);
-
-    if (out || !player.online || player.status === 'spectating') {
-      circle(seat, 0, 0, r, '#000000', 155);
-    }
-
-    if (isTurn) {
-      this.countdown = node(seat, 0, 0, 110, 110).addComponent(Graphics);
-      this.countdownIsMe = isMe;
-      const timerPill = rect(
-        seat,
-        0,
-        r + (wide ? 12 : 14),
-        wide ? 54 : 62,
-        wide ? 24 : 28,
-        THEME.bgDeep,
-        12,
-        240,
-        THEME.gold,
-        1.5,
-        210,
-      );
-      this.countdownLabel = label(timerPill, '', 0, 0, wide ? 16 : 19, THEME.goldBright, { bold: true });
-    }
-
-    const statusBadge = this.seatStatusBadge(player, wide);
-    if (statusBadge) {
-      badge(seat, statusBadge.text, 0, statusBadge.y ?? 0, {
-        fill: statusBadge.fill,
-        textFill: statusBadge.textFill,
-        border: statusBadge.border,
-        size: statusBadge.size,
-        height: statusBadge.height,
-      });
-    }
-
-    if (phase !== 'WAITING' && dealerSeat === player.seat) {
-      const puck = circle(seat, -r + 2, r - 5, wide ? 14 : 17, THEME.primary, 255, THEME.goldBright, 2);
-      label(puck, '庄', 0, 0, wide ? 16 : 19, THEME.text, { bold: true });
-    }
-
-    if (hostSeat === player.seat) {
-      const crownDot = circle(seat, -r + 2, -r + 7, wide ? 13 : 15, THEME.panel, 245, THEME.gold, 1.8);
-      drawIcon(crownDot, 'crown', 0, 1, wide ? 15 : 18, THEME.gold);
-    }
-
-    if (phase === 'WAITING' && player.ready) {
-      badge(seat, '已准备', r + (wide ? 12 : 16), r - 5, {
-        fill: '#165e40',
-        textFill: '#c9ffe4',
-        border: '#44c287',
-        size: wide ? 14 : 17,
-        width: wide ? 60 : 72,
-        height: wide ? 24 : 28,
-      });
-    }
-
-    const { text: plateSub, color: plateSubColor } = this.seatScoreText(player, isMe);
-    let scoreLabel: Label;
-
-    if (isMe) {
-      const plateW = wide ? 164 : 178;
-      const plateH = wide ? 68 : 78;
-      const plate = panel(seat, wide ? 130 : 146, 0, plateW, plateH, {
-        fill: THEME.panel,
-        alpha: 230,
-        radius: 16,
-        border: isTurn ? THEME.gold : THEME.border,
-        borderAlpha: isTurn ? 230 : 150,
-        shadow: false,
-      });
-      label(plate, player.nickname, -plateW / 2 + 16, wide ? 14 : 17, wide ? 20 : 23, THEME.text, {
-        bold: true,
-        align: 'left',
-        maxWidth: plateW - 28,
-      });
-      scoreLabel = label(plate, plateSub, -plateW / 2 + 16, wide ? -14 : -17, wide ? 19 : 22, plateSubColor, {
-        bold: true,
-        align: 'left',
-        maxWidth: plateW - 28,
-      });
-    } else {
-      const plateW = wide ? 128 : 146;
-      const plateH = wide ? 46 : 56;
-      const plate = panel(seat, 0, wide ? -56 : -68, plateW, plateH, {
-        fill: THEME.panel,
-        alpha: 232,
-        radius: 13,
-        border: isTurn ? THEME.gold : THEME.border,
-        borderAlpha: isTurn ? 230 : 145,
-        shadow: false,
-      });
-      label(plate, player.nickname, 0, wide ? 10 : 13, wide ? 18 : 21, THEME.text, {
-        bold: true,
-        maxWidth: plateW - 14,
-      });
-      scoreLabel = label(plate, plateSub, 0, wide ? -11 : -13, wide ? 18 : 21, plateSubColor, {
-        bold: true,
-        maxWidth: plateW - 14,
-      });
-    }
-
-    const stack = player.stack;
-    if (typeof stack === 'number' && this.cardsPerPlayer() === 2) {
-      const from = this.shownStacks.get(player.seat);
-      this.shownStacks.set(player.seat, stack);
-      if (from !== undefined && from !== stack && phase !== 'WAITING' && !reducedMotion()) {
-        tween(scoreLabel.node).to(0.28, {}, {
-          onUpdate: (_, ratio) => {
-            const value = Math.round(from + (stack - from) * (ratio ?? 1));
-            scoreLabel.string = isMe ? `筹码 ${value}` : String(value);
-          },
-        }).call(() => { scoreLabel.string = plateSub; }).start();
+    part('glow', [isWinner, isTurn], (layer) => {
+      if (isWinner) ring(layer, 0, 0, r + 7, THEME.gold, 7, 255);
+      if (isTurn) {
+        ring(layer, 0, 0, r + 10, THEME.gold, 16, 38);
+        ring(layer, 0, 0, r + 11, THEME.goldBright, 2.5, 135);
       }
-    }
+    });
 
-    const betShown = this.seatBetAmount(player);
-    if (betShown > 0 && phase !== 'WAITING') {
-      const betPos = this.seatBetPos(side, wide);
-      const betPill = rect(
-        seat,
-        betPos[0],
-        betPos[1],
+    part('face', [player.avatar, dim], (layer) => {
+      avatar(layer, player.avatar, 0, 0, r);
+      if (dim) circle(layer, 0, 0, r, '#000000', 155);
+    });
+
+    part('timer', isTurn, (layer) => {
+      if (isTurn) return this.drawTimer(layer, r, isMe);
+    });
+
+    const status = this.seatStatusBadge(player, wide);
+    const isDealer = phase !== 'WAITING' && dealerSeat === n;
+    const isHost = hostSeat === n;
+    const ready = phase === 'WAITING' && player.ready;
+    part('marks', [status, isDealer, isHost, ready], (layer) => {
+      if (status) badge(layer, status.text, 0, status.y ?? 0, status);
+      if (isDealer) {
+        const puck = circle(layer, -r + 2, r - 5, wide ? 14 : 17, THEME.primary, 255, THEME.goldBright, 2);
+        label(puck, '庄', 0, 0, wide ? 16 : 19, THEME.text, { bold: true });
+      }
+      if (isHost) {
+        const crownDot = circle(layer, -r + 2, -r + 7, wide ? 13 : 15, THEME.panel, 245, THEME.gold, 1.8);
+        drawIcon(crownDot, 'crown', 0, 1, wide ? 15 : 18, THEME.gold);
+      }
+      if (ready) {
+        badge(layer, '已准备', r + (wide ? 12 : 16), r - 5, {
+          fill: '#165e40',
+          textFill: '#c9ffe4',
+          border: '#44c287',
+          size: wide ? 14 : 17,
+          width: wide ? 60 : 72,
+          height: wide ? 24 : 28,
+        });
+      }
+    });
+
+    const score = this.seatScoreText(player, isMe);
+    part('plate', [player.nickname, score, isTurn], (layer) => this.drawPlate(layer, player, score, isMe, isTurn));
+
+    const bet = phase === 'WAITING' ? 0 : this.seatBetAmount(player);
+    part('bet', [bet, side], (layer) => {
+      if (!(bet > 0)) return;
+      const [bx, by] = this.seatBetPos(side, wide);
+      const pill = rect(
+        layer,
+        bx,
+        by,
         wide ? 76 : 84,
         wide ? 28 : 32,
         THEME.bgDeep,
@@ -1083,21 +1061,20 @@ export class TableView {
         1.5,
         190,
       );
-      chip(betPill, wide ? -20 : -22, 0, wide ? 8.5 : 10, chipColor(betShown));
-      label(betPill, String(betShown), wide ? 9 : 10, 0, wide ? 18 : 21, THEME.goldBright, {
-        bold: true,
-        maxWidth: 44,
-      });
-    }
+      chip(pill, wide ? -20 : -22, 0, wide ? 8.5 : 10, chipColor(bet));
+      label(pill, String(bet), wide ? 9 : 10, 0, wide ? 18 : 21, THEME.goldBright, { bold: true, maxWidth: 44 });
+    });
 
-    this.renderSeatCards(seat, player, isMe, side, y, wide);
+    const held = isMe ? {} : this.seatCards(player);
+    part('cards', [held, side, y], (layer) => this.drawSeatCards(layer, held, side, y, wide));
 
-    const delta = this.settle?.deltas.find((d) => d.seat === player.seat)?.delta;
-    if (delta !== undefined && phase !== 'WAITING') {
+    const delta = phase === 'WAITING' ? undefined : this.settle?.deltas.find((d) => d.seat === n)?.delta;
+    part('delta', delta, (layer) => {
+      if (delta === undefined) return;
       const text = delta > 0 ? `+${delta}` : String(delta);
       const tagY = wide ? 52 : isMe ? 62 : 66;
       const tag = rect(
-        seat,
+        layer,
         0,
         tagY,
         wide ? 96 : 112,
@@ -1113,13 +1090,14 @@ export class TableView {
         tag.setPosition(0, tagY - 12);
         tween(tag).to(0.32, { position: new Vec3(0, tagY, 0) }, { easing: 'backOut' }).start();
       }
-    }
+    });
 
-    if (isCompareTarget) {
-      seat.name = `btn:target${player.seat}`;
-      const reticle = ring(seat, 0, 0, r + 7, THEME.coral, wide ? 4 : 5, 255);
-      ring(seat, 0, 0, r + 12, THEME.goldBright, 2, 180);
-      badge(seat, '点击比牌', 0, r + (wide ? 20 : 24), {
+    part('target', isCompareTarget, (layer) => {
+      if (!isCompareTarget) return;
+      const hit = node(layer, 0, 0, 150, 150, `btn:target${n}`);
+      const reticle = ring(hit, 0, 0, r + 7, THEME.coral, wide ? 4 : 5, 255);
+      ring(hit, 0, 0, r + 12, THEME.goldBright, 2, 180);
+      badge(hit, '点击比牌', 0, r + (wide ? 20 : 24), {
         fill: THEME.primary,
         textFill: THEME.goldBright,
         border: THEME.goldBright,
@@ -1127,15 +1105,92 @@ export class TableView {
         width: wide ? 82 : 96,
         height: wide ? 24 : 28,
       });
-      if (!reducedMotion()) tween(reticle)
+      if (!reducedMotion() && !quality.low) tween(reticle)
         .repeatForever(
           tween(reticle)
             .to(0.5, { scale: new Vec3(1.07, 1.07, 1) }, { easing: 'sineInOut' })
             .to(0.5, { scale: new Vec3(1, 1, 1) }, { easing: 'sineInOut' }),
         )
         .start();
-      onTap(seat, () => this.play('compare', { targetSeat: player.seat }));
-    }
+      onTap(hit, () => this.play('compare', { targetSeat: n }));
+    });
+  }
+
+  private drawTimer(layer: Node, r: number, isMe: boolean) {
+    const wide = this.isWide();
+    const arcR = wide ? 45 : 52;
+    ring(layer, 0, 0, arcR, '#000000', wide ? 6 : 7, 110);
+    const arc = node(layer, 0, 0, 110, 110).addComponent(Graphics);
+    arc.lineWidth = wide ? 6 : 7;
+    const pill = rect(
+      layer,
+      0,
+      r + (wide ? 12 : 14),
+      wide ? 54 : 62,
+      wide ? 24 : 28,
+      THEME.bgDeep,
+      12,
+      240,
+      THEME.gold,
+      1.5,
+      210,
+    );
+    const text = label(pill, '', 0, 0, wide ? 16 : 19, THEME.goldBright, { bold: true });
+    let drawn = -1;
+    return (now: number) => {
+      const left = this.turnLeft(now);
+      const ratio = Math.min(1, left / ((this.state.turnSeconds || 20) * 1000));
+      const sec = Math.ceil(left / 1000);
+      const urgent = sec <= 5 && left > 0;
+      // The arc moves less than a pixel per step; tessellating it every frame is wasted work.
+      const step = Math.ceil(ratio * 200);
+      if (step !== drawn) {
+        drawn = step;
+        arc.clear();
+        arc.strokeColor = color(urgent ? THEME.coral : ratio < 0.45 ? THEME.amber : THEME.gold);
+        arc.arc(0, 0, arcR, Math.PI / 2, Math.PI / 2 + Math.PI * 2 * ratio, true);
+        arc.stroke();
+        text.string = `${sec}s`;
+        text.color = color(urgent ? THEME.coral : THEME.goldBright);
+      }
+      if (isMe && urgent && sec !== this.lastTickSecond) {
+        this.lastTickSecond = sec;
+        sfx.play('tick');
+      }
+    };
+  }
+
+  private drawPlate(layer: Node, player: any, score: { text: string; color: string }, isMe: boolean, isTurn: boolean) {
+    const wide = this.isWide();
+    const plateW = isMe ? (wide ? 164 : 178) : wide ? 128 : 146;
+    const plateH = isMe ? (wide ? 68 : 78) : wide ? 46 : 56;
+    const plate = panel(layer, isMe ? (wide ? 130 : 146) : 0, isMe ? 0 : wide ? -56 : -68, plateW, plateH, {
+      fill: THEME.panel,
+      alpha: isMe ? 230 : 232,
+      radius: isMe ? 16 : 13,
+      border: isTurn ? THEME.gold : THEME.border,
+      borderAlpha: isTurn ? 230 : isMe ? 150 : 145,
+      shadow: false,
+    });
+    const textX = isMe ? -plateW / 2 + 16 : 0;
+    const options = { bold: true, align: isMe ? 'left' : 'center', maxWidth: plateW - (isMe ? 28 : 14) } as const;
+    const nameY = isMe ? (wide ? 14 : 17) : wide ? 10 : 13;
+    const scoreY = isMe ? (wide ? -14 : -17) : wide ? -11 : -13;
+    label(plate, player.nickname, textX, nameY, isMe ? (wide ? 20 : 23) : wide ? 18 : 21, THEME.text, options);
+    const scoreSize = isMe ? (wide ? 19 : 22) : wide ? 18 : 21;
+    const scoreLabel = label(plate, score.text, textX, scoreY, scoreSize, score.color, options);
+
+    const { stack } = player;
+    if (typeof stack !== 'number' || this.cardsPerPlayer() !== 2) return;
+    const from = this.shownStacks.get(player.seat);
+    this.shownStacks.set(player.seat, stack);
+    if (from === undefined || from === stack || this.state.phase === 'WAITING' || reducedMotion()) return;
+    tween(scoreLabel.node).to(0.28, {}, {
+      onUpdate: (_, ratio) => {
+        const value = Math.round(from + (stack - from) * (ratio ?? 1));
+        scoreLabel.string = isMe ? `筹码 ${value}` : String(value);
+      },
+    }).call(() => { scoreLabel.string = score.text; }).start();
   }
 
   protected seatStatusBadge(
@@ -1196,6 +1251,7 @@ export class TableView {
     return player.bet;
   }
 
+  /** Offset from the seat; the own bet stays by the table centre when the seat moves down. */
   protected seatBetPos(side: SeatSide, wide: boolean): [number, number] {
     if (wide) {
       return side === 'self'
@@ -1207,7 +1263,7 @@ export class TableView {
             : [-96, -2];
     }
     return side === 'self'
-      ? [260, 332]
+      ? [260, 332 + getViewport().edge]
       : side === 'left'
         ? [94, -62]
         : side === 'right'
@@ -1215,28 +1271,36 @@ export class TableView {
           : [-108, -6];
   }
 
-  protected renderSeatCards(seat: Node, player: any, isMe: boolean, side: SeatSide, y: number, wide: boolean) {
+  /** What the other players see of a hand: revealed cards, or just backs. */
+  protected seatCards(player: any): SeatCards {
     const { phase } = this.state;
-    const shown = this.settle?.hands.find((h) => h.seat === player.seat);
-    if (!isMe && shown) {
+    return {
+      shown: this.settle?.hands.find((h) => h.seat === player.seat)?.cards,
+      backs: player.status === 'active' && phase !== 'DEALING' && phase !== 'WAITING',
+      looked: player.looked,
+    };
+  }
+
+  protected drawSeatCards(layer: Node, { shown, backs, looked }: SeatCards, side: SeatSide, y: number, wide: boolean) {
+    if (shown) {
       const cx = side === 'left' ? (wide ? 104 : 102) : side === 'right' ? (wide ? -104 : -102) : 0;
       const cy = side === 'top' ? (wide ? -108 : -136) : !wide && Math.abs(y - 170) < 30 ? 64 : 4;
       const cw = wide ? 42 : 46;
-      shown.cards.forEach((c, i) => card(seat, cx + (i - 1) * (wide ? 34 : 36), cy, cw, c, (1 - i) * 5));
-      const rank = handRankInfo(shown.cards, this.state.rule235);
-      badge(seat, rank.text, cx, cy - (wide ? 36 : 40), {
+      shown.forEach((c, i) => card(layer, cx + (i - 1) * (wide ? 34 : 36), cy, cw, c, (1 - i) * 5));
+      const rank = handRankInfo(shown, this.state.rule235);
+      badge(layer, rank.text, cx, cy - (wide ? 36 : 40), {
         fill: rank.tier === 'epic' ? '#6e1d19' : THEME.panel,
         textFill: rank.tier === 'low' ? THEME.muted : THEME.goldBright,
         border: rank.tier === 'epic' ? THEME.gold : THEME.border,
         size: wide ? 15 : 18,
         height: wide ? 24 : 28,
       });
-    } else if (!isMe && player.status === 'active' && phase !== 'DEALING' && phase !== 'WAITING') {
+    } else if (backs) {
       const cx = side === 'left' ? (wide ? 74 : 78) : side === 'right' ? (wide ? -74 : -78) : wide ? 76 : 88;
       const cy = side === 'top' ? -2 : 4;
-      [0, 1, 2].forEach((i) => card(seat, cx + (i - 1) * (wide ? 12 : 13), cy, wide ? 26 : 29, undefined, (1 - i) * 8));
-      if (player.looked) {
-        badge(seat, '已看', cx, cy - (wide ? 24 : 27), {
+      [0, 1, 2].forEach((i) => card(layer, cx + (i - 1) * (wide ? 12 : 13), cy, wide ? 26 : 29, undefined, (1 - i) * 8));
+      if (looked) {
+        badge(layer, '已看', cx, cy - (wide ? 24 : 27), {
           fill: '#47300d',
           textFill: THEME.goldBright,
           border: THEME.gold,
@@ -1328,7 +1392,7 @@ export class TableView {
         const player = this.me();
         if (player?.status !== 'active' || player.looked) return;
         retryAt = Date.now() + 800;
-        this.actions.send('look');
+        this.submit('look');
       };
       hit.on(Node.EventType.TOUCH_START, (event: EventTouch) => {
         if (finger !== undefined) return;
@@ -1449,7 +1513,7 @@ export class TableView {
         height: wide ? 28 : 34,
         alpha: 225,
       });
-      if (still) return;
+      if (still || quality.low) return;
       const op = setOpacity(hint, 235);
       tween(op)
         .repeatForever(tween(op).to(1.0, { opacity: 145 }).to(1.0, { opacity: 245 }))
@@ -1465,74 +1529,117 @@ export class TableView {
   }
 
   protected play(type: string, payload: object = {}) {
+    if (this.blocked) return;
     this.menu = '';
     this.foldConfirmUntil = 0;
     if (type === 'fold') sfx.play('fold');
-    this.actions.send(type, { turnSeq: this.state.turnSeq, ...payload });
-    this.render();
+    this.submit(type, { turnSeq: this.state.turnSeq, ...payload });
   }
 
   private renderBar() {
     const wide = this.isWide();
     const me = this.me();
+    this.bar.active = Boolean(me);
     if (!me) return;
-    const { phase, handNo, hostSeat, turnSeat } = this.state;
+    const { phase, handNo, turnSeat } = this.state;
+    const { edge } = getViewport();
 
-    // Emoji button with 2s cooldown visual
     const cooling = this.emojiCooldownUntil > Date.now();
-    const emojiBtn = button(this.stage, {
-      name: 'emoji',
-      text: '',
-      icon: 'smile',
-      hotkey: wide && !cooling ? 'E' : undefined,
-      x: wide ? 464 : 306,
-      y: wide ? -214 : -442,
-      width: wide ? 64 : 78,
-      height: wide ? 64 : 78,
-      radius: wide ? 18 : 22,
-      fill: this.menu === 'emoji' ? THEME.secondary : THEME.panelSoft,
-      border: this.menu === 'emoji' ? THEME.gold : THEME.border,
-      enabled: !cooling,
-      onClick: () => this.setMenu('emoji'),
+    const open = this.menu === 'emoji';
+    this.part(this.bar, 'emoji', [open, cooling], (layer) => {
+      const face = button(layer, {
+        name: 'emoji',
+        text: '',
+        icon: 'smile',
+        hotkey: wide && !cooling ? 'E' : undefined,
+        x: wide ? 464 : 306,
+        y: wide ? -214 : -442 - edge,
+        width: wide ? 64 : 78,
+        height: wide ? 64 : 78,
+        radius: wide ? 18 : 22,
+        fill: open ? THEME.secondary : THEME.panelSoft,
+        border: open ? THEME.gold : THEME.border,
+        enabled: !cooling,
+        onClick: () => this.setMenu('emoji'),
+      });
+      if (!cooling) return;
+      const mask = rect(face, 0, 2, wide ? 60 : 74, wide ? 58 : 72, '#000000', wide ? 16 : 20, 155);
+      const left = label(mask, '', 0, 0, wide ? 20 : 24, THEME.goldBright, { bold: true });
+      return (now) => { left.string = `${Math.ceil((this.emojiCooldownUntil - now) / 1000)}s`; };
     });
-    if (cooling) {
-      const rem = Math.max(1, Math.ceil((this.emojiCooldownUntil - Date.now()) / 1000));
-      const mask = rect(emojiBtn, 0, 2, wide ? 60 : 74, wide ? 58 : 72, '#000000', wide ? 16 : 20, 155);
-      this.emojiCooldownLabel = label(mask, `${rem}s`, 0, 0, wide ? 20 : 24, THEME.goldBright, { bold: true });
-    }
 
     // Bottom Control Dock surface
     const myTurn = phase === 'BETTING' && turnSeat === me.seat;
     const dockW = wide ? 860 : 734;
-    const dockH = wide ? 92 : 154;
-    const dockY = wide ? -310 : -586;
-    const dock = panel(this.stage, 0, dockY, dockW, dockH, {
-      fill: '#071b14',
-      alpha: 242,
-      radius: wide ? 22 : 26,
-      border: myTurn ? THEME.gold : THEME.border,
-      borderAlpha: myTurn ? 225 : 140,
-      shadow: true,
-    });
-
-    if (phase === 'WAITING' && handNo === 0) {
-      const host = me.seat === hostSeat;
-      const others = this.players().filter((p) => p.online && p.seat !== me.seat);
-      const canStart = others.length > 0 && others.every((p) => p.ready);
-      const hint = host
-        ? canStart
-          ? '所有玩家已准备，随时开始'
-          : others.length === 0
-            ? '等待好友入座后开始'
-            : '等待其他玩家准备'
-        : me.ready
-          ? '已准备，等待房主开始'
-          : '点击下方按钮准备开局';
-      label(dock, hint, wide ? -180 : 0, wide ? 0 : 52, wide ? 19 : 20, canStart || me.ready ? THEME.gold : THEME.muted, {
-        maxWidth: wide ? 360 : 620,
+    this.part(this.bar, 'dock', myTurn, (layer) => {
+      panel(layer, 0, 0, dockW, wide ? 92 : 154, {
+        fill: '#071b14',
+        alpha: 242,
+        radius: wide ? 22 : 26,
+        border: myTurn ? THEME.gold : THEME.border,
+        borderAlpha: myTurn ? 225 : 140,
+        shadow: true,
       });
+    }).setPosition(0, wide ? -310 : -586 - edge);
 
-      button(dock, {
+    let content: { status: DockStatus; buttons: ButtonOptions[] };
+    if (phase === 'WAITING' && handNo === 0) {
+      content = this.waitingBar(me, wide);
+    } else if (me.status === 'spectating') {
+      content = { status: { text: '本局旁观中 · 下一局将自动加入牌桌', fill: THEME.muted, y: 0, size: wide ? 21 : 26, bold: true }, buttons: [] };
+    } else {
+      content = this.actionBar(me, myTurn, wide);
+    }
+    const { status, buttons } = content;
+    const settling = phase === 'SETTLING';
+    this.part(this.bar, 'action-status', [status, myTurn, settling], (layer) => {
+      if (!status.text) return;
+      const text = label(layer, status.text, status.x ?? 0, status.y ?? (wide ? 32 : 52), status.size ?? (wide ? 17 : 22), status.fill, {
+        bold: status.bold ?? (myTurn || settling),
+        maxWidth: status.maxWidth ?? dockW - 40,
+      });
+      if (settling) return () => { text.string = this.settleText(); };
+      if (!myTurn) return;
+      return (now) => {
+        const sec = Math.ceil(this.turnLeft(now) / 1000);
+        text.string = sec > 0 ? `${status.text}  ·  ${sec} 秒` : '时间到，等待结果…';
+        text.color = color(sec <= 5 ? THEME.coral : THEME.goldBright);
+      };
+    }).setPosition(0, wide ? -310 : -586 - edge);
+
+    // The bar holds the emoji button, dock surface and status text before the action buttons.
+    const slots = Math.max(buttons.length, this.bar.children.length - 3);
+    for (let i = 0; i < slots; i++) {
+      const options = buttons[i] && { ...buttons[i], enabled: buttons[i].enabled !== false && !this.blocked };
+      this.part(this.bar, `action${i}`, options, (layer) => {
+        if (options) button(layer, options);
+      }).setPosition(0, wide ? -310 : -586 - edge);
+    }
+  }
+
+  private waitingBar(me: any, wide: boolean): { status: DockStatus; buttons: ButtonOptions[] } {
+    const host = me.seat === this.state.hostSeat;
+    const others = this.players().filter((p) => p.online && p.seat !== me.seat);
+    const canStart = others.length > 0 && others.every((p) => p.ready);
+    const text = host
+      ? canStart
+        ? '所有玩家已准备，随时开始'
+        : others.length === 0
+          ? '等待好友入座后开始'
+          : '等待其他玩家准备'
+      : me.ready
+        ? '已准备，等待房主开始'
+        : '点击下方按钮准备开局';
+    return {
+      status: {
+        text,
+        fill: canStart || me.ready ? THEME.gold : THEME.muted,
+        x: wide ? -180 : 0,
+        y: wide ? 0 : 52,
+        size: wide ? 19 : 20,
+        maxWidth: wide ? 360 : 620,
+      },
+      buttons: [{
         name: host ? 'start' : 'ready',
         text: host ? '开始牌局' : me.ready ? '取消准备' : '准备就绪',
         hotkey: 'Space',
@@ -1545,67 +1652,36 @@ export class TableView {
         fill: host ? THEME.primary : me.ready ? THEME.panelSoft : THEME.secondary,
         border: host || !me.ready ? THEME.gold : THEME.border,
         enabled: !host || canStart,
-        onClick: () =>
-          host ? this.actions.send('start') : this.actions.send('ready', { value: !me.ready }),
-      });
-      return;
-    }
-
-    if (me.status === 'spectating') {
-      label(dock, '本局旁观中 · 下一局将自动加入牌桌', 0, 0, wide ? 21 : 26, THEME.muted, { bold: true });
-      return;
-    }
-
-    this.renderActionBar(dock, me, myTurn, wide, dockW);
+        onClick: () => (host ? this.submit('start') : this.submit('ready', { value: !me.ready })),
+      }],
+    };
   }
 
-  protected renderActionStatus(dock: Node, text: string, fill: string, myTurn: boolean, wide: boolean, dockW: number) {
-    if (!text) return;
-    const settling = this.state.phase === 'SETTLING';
-    const status = label(dock, text, 0, wide ? 32 : 52, wide ? 17 : 22, fill, {
-      bold: myTurn || settling,
-      maxWidth: dockW - 40,
-    });
-    if (myTurn) this.turnHint = { label: status, text };
-    if (settling && !this.settleStatusLabel) this.settleStatusLabel = status;
-  }
-
-  protected renderActionBar(dock: Node, me: any, myTurn: boolean, wide: boolean, dockW: number) {
+  /** Dock text and buttons during a hand. Handlers must read live state: only the look is compared. */
+  protected actionBar(me: any, myTurn: boolean, wide: boolean): { status: DockStatus; buttons: ButtonOptions[] } {
     const { phase, turnSeat, round, level } = this.state;
     const turnPlayer = this.players().find((p) => p.seat === turnSeat);
-    let statusText = '';
-    let statusColor = THEME.muted;
+    const status: DockStatus = { text: '', fill: THEME.muted };
     if (myTurn) {
-      statusText = me.looked ? '轮到你 · 已看牌，双倍下注' : '轮到你 · 闷牌，单倍下注';
-      statusColor = THEME.goldBright;
+      status.text = me.looked ? '轮到你 · 已看牌，双倍下注' : '轮到你 · 闷牌，单倍下注';
+      status.fill = THEME.goldBright;
     } else if (phase === 'BETTING' && turnPlayer) {
-      statusText = `等待 ${turnPlayer.nickname} 行动…`;
+      status.text = `等待 ${turnPlayer.nickname} 行动…`;
     } else if (phase === 'COMPARING') {
-      statusText = '比牌对决中…';
-      statusColor = THEME.gold;
+      status.text = '比牌对决中…';
+      status.fill = THEME.gold;
     } else if (phase === 'SETTLING') {
-      statusText = '本局结算中…';
-      statusColor = THEME.gold;
+      status.text = '本局结算中…';
+      status.fill = THEME.gold;
     }
-    this.renderActionStatus(dock, statusText, statusColor, myTurn, wide, dockW);
 
     const multiplier = me.looked ? 2 : 1;
-    const targets = this.targets();
-    const canCompare = myTurn && round >= 2 && targets.length > 0;
+    const canCompare = myTurn && round >= 2 && this.targets().length > 0;
     const canLook = phase === 'BETTING' && me.status === 'active' && !me.looked;
-    const canRaise = myTurn && level < LEVELS[LEVELS.length - 1];
+    const topped = level >= LEVELS[LEVELS.length - 1];
     const foldArmed = myTurn && this.foldConfirmUntil > Date.now();
 
-    const actions: {
-      name: string;
-      text: string;
-      subtext?: string;
-      hotkey: string;
-      fill: string;
-      border?: string;
-      enabled: boolean;
-      onClick: () => void;
-    }[] = [
+    const actions = [
       {
         name: 'fold',
         text: foldArmed ? '确认弃牌' : '弃牌',
@@ -1624,10 +1700,11 @@ export class TableView {
         fill: this.menu === 'compare' ? THEME.primary : THEME.amber,
         border: this.menu === 'compare' ? THEME.goldBright : THEME.goldDim,
         enabled: canCompare,
-        onClick: () =>
-          targets.length === 1
-            ? this.play('compare', { targetSeat: targets[0] })
-            : this.setMenu('compare'),
+        onClick: () => {
+          const targets = this.targets();
+          if (targets.length === 1) this.play('compare', { targetSeat: targets[0] });
+          else this.setMenu('compare');
+        },
       },
       {
         name: 'look',
@@ -1636,16 +1713,16 @@ export class TableView {
         fill: THEME.secondary,
         border: canLook ? THEME.gold : THEME.border,
         enabled: canLook,
-        onClick: () => this.actions.send('look'),
+        onClick: () => this.submit('look'),
       },
       {
         name: 'raise',
         text: '加注',
-        subtext: level < LEVELS[LEVELS.length - 1] ? (this.menu === 'raise' ? '收起' : '选档') : '已满',
+        subtext: topped ? '已满' : this.menu === 'raise' ? '收起' : '选档',
         hotkey: 'R',
         fill: this.menu === 'raise' ? THEME.amber : THEME.secondary,
         border: this.menu === 'raise' ? THEME.goldBright : THEME.border,
-        enabled: canRaise,
+        enabled: myTurn && !topped,
         onClick: () => this.setMenu('raise'),
       },
       {
@@ -1659,40 +1736,28 @@ export class TableView {
         onClick: () => this.play('call'),
       },
     ];
-
-    const stepX = wide ? 164 : 141;
-    const btnW = wide ? 152 : 132;
-    const btnH = wide ? 56 : 92;
-    const btnY = wide ? -10 : -14;
-
-    actions.forEach((act, i) => {
-      button(dock, {
-        name: act.name,
-        text: act.text,
-        subtext: act.subtext,
-        hotkey: act.hotkey,
-        x: (i - 2) * stepX,
-        y: btnY,
-        width: btnW,
-        height: btnH,
+    return {
+      status,
+      buttons: actions.map((act, i) => ({
+        ...act,
+        x: (i - 2) * (wide ? 164 : 141),
+        y: wide ? -10 : -14,
+        width: wide ? 152 : 132,
+        height: wide ? 56 : 92,
         radius: wide ? 13 : 17,
         size: wide ? (act.subtext ? 19 : 22) : act.subtext ? 25 : 29,
         subSize: wide ? 14 : 19,
-        fill: act.fill,
-        border: act.border,
-        enabled: act.enabled,
-        onClick: act.onClick,
-      });
-    });
+      })),
+    };
   }
 
-  private renderInvitation() {
+  private drawInvitation(layer: Node) {
     const { code, totalHands, baseStake, turnSeconds } = this.state;
     const url = new URL(location.pathname, location.origin);
     url.searchParams.set('room', code);
     const close = () => this.setMenu('');
-    backdrop(this.menuLayer, 165, close);
-    const box = panel(this.menuLayer, 0, 0, 532, 604, { fill: THEME.panel, radius: 28, border: THEME.gold });
+    backdrop(layer, 165, close);
+    const box = panel(layer, 0, 0, 532, 604, { fill: THEME.panel, radius: 28, border: THEME.gold });
     label(box, `房号  ${code}`, 0, 252, 34, THEME.goldBright, { bold: true });
     label(box, `${totalHands} 局  ·  底分 ${baseStake || 1}  ·  每次行动 ${turnSeconds || 20} 秒`, 0, 201, 22, THEME.text);
     button(box, { name: 'closeInvite', text: '×', x: 213, y: 249, width: 66, height: 64, size: 34, onClick: close });
@@ -1728,17 +1793,55 @@ export class TableView {
     });
   }
 
+  /** Everything an open menu shows; a menu untouched by the new state keeps its nodes. */
+  protected menuKey(): unknown {
+    const { code, totalHands, baseStake, turnSeconds, hostSeat, level, phase } = this.state;
+    const me = this.me();
+    const isHost = me?.seat === hostSeat;
+    switch (this.menu) {
+      case 'invite':
+        return [code, totalHands, baseStake, turnSeconds];
+      case 'emoji':
+        return this.social
+          ? [this.social, phase, this.players().map((p) => [p.seat, p.nickname, p.ready, p.online])]
+          : isHost;
+      case 'history':
+        return [this.history, this.players().map((p) => [p.nickname, p.score])];
+      case 'settings':
+        return [tableTheme.id, sfx.enabled, sfx.music, sfx.vibration, animations, this.showRules, this.leaveConfirm,
+          isHost, phase === 'WAITING'];
+      case 'raise':
+        return [level, me?.looked, this.topBetConfirmUntil];
+      default:
+        return null;
+    }
+  }
+
   private renderMenu() {
-    if (this.menu === 'invite') return this.renderInvitation();
+    if (this.social?.mode === 'manage' && this.me()?.seat !== this.state.hostSeat) this.social = null;
+    this.menuOpening = this.shownMenu !== this.menu;
+    this.shownMenu = this.menu;
+    this.part(this.menuLayer, 'menu', [this.menu, this.menuKey()], (layer) => this.drawMenu(layer));
+  }
+
+  private popIn(target: Node, duration: number) {
+    if (!this.menuOpening || reducedMotion()) return;
+    target.setScale(0.92, 0.92, 1);
+    tween(target).to(duration, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+  }
+
+  private drawMenu(layer: Node) {
+    if (this.menu === 'invite') return this.drawInvitation(layer);
+    if (this.menu === 'emoji' && this.social) return this.drawSocialTargets(layer, this.social);
     const wide = this.isWide();
     const me = this.me();
-    this.renderGameMenu(wide, me);
+    this.drawGameMenu(layer, wide, me);
 
     if (this.menu === 'emoji') {
-      backdrop(this.menuLayer, 75, () => this.setMenu(''));
+      backdrop(layer, 75, () => this.setMenu(''));
       const trayW = wide ? 640 : 708;
       const trayH = wide ? 272 : 342;
-      const tray = panel(this.menuLayer, 0, wide ? -116 : -338, trayW, trayH, {
+      const tray = panel(layer, 0, wide ? -116 : -338 - getViewport().edge, trayW, trayH, {
         fill: THEME.panel,
         alpha: 248,
         radius: 24,
@@ -1754,7 +1857,7 @@ export class TableView {
           name: `chat${id}`, text, x: (id % 3 - 1) * col, y: centerY + (1 - Math.floor(id / 3)) * row,
           width: col - 10, height: row - 10, size: wide ? 20 : 25, fill: THEME.panelSoft,
           onClick: () => {
-            this.actions.send('chat', { id });
+            this.tell('chat', { id });
             this.setMenu('');
           },
         });
@@ -1763,13 +1866,13 @@ export class TableView {
       button(tray, {
         name: 'gifts', text: '互动礼物', x: host ? -col / 2 : 0, y: centerY + 2 * row,
         width: col - 10, height: row - 10, size: wide ? 20 : 25, fill: THEME.secondary,
-        onClick: () => this.renderSocialTargets('gift'),
+        onClick: () => this.setSocial('gift'),
       });
       if (host) {
         button(tray, {
           name: 'manageRoom', text: '房间管理', x: col / 2, y: centerY + 2 * row,
           width: col - 10, height: row - 10, size: wide ? 20 : 25, fill: THEME.secondary,
-          onClick: () => this.renderSocialTargets('manage'),
+          onClick: () => this.setSocial('manage'),
         });
       }
       EMOJIS.forEach((emoji, id) => {
@@ -1777,21 +1880,19 @@ export class TableView {
         circle(item, 0, 0, wide ? 28 : 34, THEME.panelSoft, 220, THEME.border, 1.5);
         label(item, emoji, 0, -1, wide ? 34 : 42);
         onTap(item, () => {
-          this.emojiCooldownUntil = Date.now() + 2000;
-          this.actions.send('emoji', { id });
+          if (this.tell('emoji', { id })) this.emojiCooldownUntil = Date.now() + 2000;
           this.setMenu('');
         });
       });
-      tray.setScale(0.92, 0.92, 1);
-      tween(tray).to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+      this.popIn(tray, 0.16);
     }
 
     // Live Session Ledger Modal (`btn:history`)
     if (this.menu === 'history') {
-      backdrop(this.menuLayer, 145, () => this.setMenu(''));
+      backdrop(layer, 145, () => this.setMenu(''));
       const modalW = wide ? 640 : 640;
       const modalH = wide ? 536 : 740;
-      const modal = panel(this.menuLayer, 0, wide ? 12 : 40, modalW, modalH, {
+      const modal = panel(layer, 0, wide ? 12 : 40, modalW, modalH, {
         fill: THEME.panel,
         alpha: 252,
         radius: 26,
@@ -1889,22 +1990,19 @@ export class TableView {
         });
       }
 
-      if (!reducedMotion()) {
-        modal.setScale(0.92, 0.92, 1);
-        tween(modal).to(0.18, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
-      }
+      this.popIn(modal, 0.18);
     }
 
     // Settings + Rules modal (with mid-game Leave Room confirmation)
     if (this.menu === 'settings') {
-      backdrop(this.menuLayer, 145, () => this.setMenu(''));
+      backdrop(layer, 145, () => this.setMenu(''));
       const modalW = 560;
       const btnH = wide ? 46 : 66;
       const rowGap = wide ? 56 : 80;
       const boxH = wide ? 172 : 212;
       const rulesHeight = this.showRules ? boxH + rowGap - btnH : 0;
       const modalH = (wide ? 420 : 580) + rulesHeight;
-      const modal = panel(this.menuLayer, 0, wide ? 12 : 80, modalW, modalH, {
+      const modal = panel(layer, 0, wide ? 12 : 80, modalW, modalH, {
         fill: THEME.panel,
         alpha: 252,
         radius: 26,
@@ -1932,8 +2030,7 @@ export class TableView {
           onClick: () => {
             if (selected) return;
             setTableTheme(theme);
-            this.bg.destroyAllChildren();
-            drawPokerTable(this.bg);
+            this.drawTable();
             this.render();
           },
         });
@@ -2009,13 +2106,11 @@ export class TableView {
         border: THEME.goldDim,
         enabled: me?.seat === this.state.hostSeat,
         onClick: () => {
-          this.actions.send('end');
-          this.toast(this.state.phase === 'WAITING' ? '牌局结束' : '本局结束后进入总结算');
+          if (this.tell('end')) this.toast(this.state.phase === 'WAITING' ? '牌局结束' : '本局结束后进入总结算');
           this.setMenu('');
         },
       });
 
-      const inActivePlay = this.state.phase !== 'WAITING' && this.state.phase !== 'ENDED';
       button(modal, {
         name: 'leave',
         text: this.leaveConfirm ? '确认离开房间（再次点击）' : '离开房间',
@@ -2028,7 +2123,7 @@ export class TableView {
         fill: this.leaveConfirm ? THEME.primary : THEME.danger,
         border: this.leaveConfirm ? THEME.coral : '#9e4347',
         onClick: () => {
-          if (inActivePlay && !this.leaveConfirm) {
+          if (!this.leaveConfirm && this.state && this.state.phase !== 'WAITING') {
             this.leaveConfirm = true;
             this.render();
             return;
@@ -2039,9 +2134,9 @@ export class TableView {
     }
   }
 
-  protected renderGameMenu(wide: boolean, me: any) {
+  protected drawGameMenu(layer: Node, wide: boolean, me: any) {
     if (this.menu === 'compare') {
-      const banner = panel(this.menuLayer, 0, wide ? -214 : -442, wide ? 500 : 540, wide ? 54 : 68, {
+      const banner = panel(layer, 0, wide ? -214 : -442 - getViewport().edge, wide ? 500 : 540, wide ? 54 : 68, {
         fill: '#471719',
         alpha: 248,
         radius: 28,
@@ -2066,13 +2161,13 @@ export class TableView {
     }
 
     if (this.menu === 'raise' && me) {
-      backdrop(this.menuLayer, 75, () => this.setMenu(''));
+      backdrop(layer, 75, () => this.setMenu(''));
       const levels = LEVELS.filter((l) => l > this.state.level);
       const mult = me.looked ? 2 : 1;
       const itemW = wide ? 140 : 144;
       const itemStep = wide ? 154 : 156;
       const trayW = Math.max(220, levels.length * itemStep + 36);
-      const tray = panel(this.menuLayer, 0, wide ? -210 : -446, trayW, wide ? 92 : 118, {
+      const tray = panel(layer, 0, wide ? -210 : -446 - getViewport().edge, trayW, wide ? 92 : 118, {
         fill: THEME.panel,
         alpha: 248,
         radius: wide ? 20 : 24,
@@ -2098,10 +2193,7 @@ export class TableView {
           onClick: () => this.requestLevel(l),
         });
       });
-      if (!reducedMotion()) {
-        tray.setScale(0.92, 0.92, 1);
-        tween(tray).to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
-      }
+      this.popIn(tray, 0.16);
     }
   }
 
@@ -2189,7 +2281,7 @@ export class TableView {
   }
 
   private pulseSeat(seat: number, hex: string, duration: number) {
-    if (reducedMotion()) return;
+    if (reducedMotion() || quality.low) return;
     const [x, y] = this.position(seat);
     const radius = this.isWide() ? 48 : 55;
     const halo = ring(this.fx, x, y, radius, hex, 3, 210);
@@ -2205,23 +2297,26 @@ export class TableView {
 
   /** Lightweight celebratory golden diamond sparkle burst. */
   protected burstSparkles(cx: number, cy: number, count: number, hex: string) {
-    if (reducedMotion()) return;
-    const wide = this.isWide();
-    const radius = wide ? 120 : 155;
+    if (reducedMotion() || quality.low) return;
+    const radius = this.isWide() ? 120 : 155;
+    const key = `spark:${hex}`;
     for (let i = 0; i < count; i++) {
       const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.25;
       const dist = radius * (0.65 + Math.random() * 0.5);
-      const star = node(this.fx, cx, cy, 16, 16);
-      const g = star.addComponent(Graphics);
-      const s = 5 + Math.random() * 4;
-      g.fillColor = color(hex);
-      g.moveTo(0, s);
-      g.lineTo(s * 0.65, 0);
-      g.lineTo(0, -s);
-      g.lineTo(-s * 0.65, 0);
-      g.close();
-      g.fill();
-      const op = setOpacity(star, 255);
+      const star = takeEffect(this.fx, key, (parent) => {
+        const spark = node(parent, 0, 0, 16, 16);
+        const g = spark.addComponent(Graphics);
+        g.fillColor = color(hex);
+        g.moveTo(0, 7);
+        g.lineTo(4.6, 0);
+        g.lineTo(0, -7);
+        g.lineTo(-4.6, 0);
+        g.close();
+        g.fill();
+        return spark;
+      }, cx, cy);
+      const size = 0.7 + Math.random() * 0.6;
+      star.setScale(size, size, 1);
       const dur = 0.45 + Math.random() * 0.25;
       tween(star)
         .parallel(
@@ -2229,9 +2324,9 @@ export class TableView {
           tween(star).by(dur, { angle: 160 }),
           tween(star).to(dur, { scale: new Vec3(0.35, 0.35, 1) }),
         )
-        .call(() => star.destroy())
+        .call(() => releaseEffect(key, star))
         .start();
-      tween(op).delay(dur * 0.45).to(dur * 0.55, { opacity: 0 }).start();
+      tween(setOpacity(star, 255)).delay(dur * 0.45).to(dur * 0.55, { opacity: 0 }).start();
     }
   }
 
@@ -2246,6 +2341,7 @@ export class TableView {
         (previous.phase !== 'BETTING' || previous.turnSeq !== state.turnSeq)) {
       sfx.play('turn');
     }
+    if (document.hidden) return;
 
     if (state.handNo > previous.handNo) {
       const active = this.players().filter((p) => p.status !== 'spectating');
@@ -2260,9 +2356,11 @@ export class TableView {
             player.seat === mine
               ? [offset * spacing, hy]
               : [x + (side === 'right' ? -76 : 76) + offset * 10, y];
+          const width = player.seat === mine ? (wide ? 54 : 64) : wide ? 30 : 36;
           fly(
             this.fx,
-            (p) => card(p, 0, 0, player.seat === mine ? (wide ? 54 : 64) : wide ? 30 : 36),
+            `card:${width}`,
+            (p) => card(p, 0, 0, width),
             pot,
             to,
             DEAL_STEP * 1.8,
@@ -2283,7 +2381,8 @@ export class TableView {
       for (let i = 0; i < count; i++) {
         const offset = i - (count - 1) / 2;
         const start: [number, number] = own ? [offset * (wide ? 90 : 138), hy] : [x + offset * 16, y];
-        fly(this.fx, (p) => card(p, 0, 0, wide ? 40 : 48), start,
+        const width = wide ? 40 : 48;
+        fly(this.fx, `card:${width}`, (p) => card(p, 0, 0, width), start,
           [pot[0] + 114 + offset * 8, pot[1] - 28], 0.32, i * 0.04, undefined, -115 + i * 18);
       }
     }
@@ -2326,12 +2425,12 @@ export class TableView {
             this.showActionBubble(player.seat, `跟注 +${added}`, 'call');
           }
         }
-        const count = Math.min(4, Math.max(1, Math.ceil(added / 4)));
+        const count = quality.low ? 1 : Math.min(4, Math.max(1, Math.ceil(added / 4)));
         const from = this.position(player.seat);
         for (let i = 0; i < count; i++) {
-          fly(
-            this.fx,
-            (p) => chip(p, 0, 0, wide ? 13 : 16, chipColor(added)),
+          this.flyChip(
+            wide ? 13 : 16,
+            chipColor(added),
             [from[0] + (i - 1) * 8, from[1]],
             [pot[0] - 42 + (i - 1) * 9, pot[1] + 6],
             0.34,
@@ -2343,21 +2442,38 @@ export class TableView {
 
     if (anyBet) {
       tween(this.fx).delay(0.32).call(() => sfx.play(isRaise ? 'raise' : 'chip')).start();
-      if (this.potNode?.isValid && !reducedMotion()) {
-        tween(this.potNode)
-          .delay(0.28)
-          .to(0.1, { scale: new Vec3(1.12, 1.12, 1) }, { easing: 'quadOut' })
-          .to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' })
-          .start();
-      }
+      this.pulsePot();
     }
+  }
 
+  protected flyChip(
+    radius: number,
+    fill: string,
+    from: [number, number],
+    to: [number, number],
+    duration: number,
+    delay: number,
+    spin = 0,
+  ) {
+    fly(this.fx, `chip:${radius}:${fill}`, (p) => chip(p, 0, 0, radius, fill), from, to, duration, delay, undefined, spin);
+  }
+
+  protected pulsePot() {
+    if (!this.potNode || reducedMotion()) return;
+    Tween.stopAllByTarget(this.potNode);
+    this.potNode.setScale(1, 1, 1);
+    tween(this.potNode)
+      .delay(0.28)
+      .to(0.1, { scale: new Vec3(1.12, 1.12, 1) }, { easing: 'quadOut' })
+      .to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' })
+      .start();
   }
 
   private showDuel({ seat, targetSeat, winnerSeat }: Duel) {
     const wide = this.isWide();
     const cards = this.duelCards;
     this.duelCards = [];
+    if (document.hidden) return;
     this.overlay.destroyAllChildren();
 
     const still = reducedMotion();
@@ -2499,6 +2615,7 @@ export class TableView {
   }
 
   protected showWin({ winners, deltas, pots }: SettleMessage) {
+    if (document.hidden) return;
     sfx.play('win');
     if (reducedMotion()) return;
     const wide = this.isWide();
@@ -2510,13 +2627,12 @@ export class TableView {
     for (const [index, seats] of awards.entries()) {
       for (const seat of seats) {
         const dest = this.position(seat);
-        const count = seat === mySeat ? 7 : 5;
+        const count = quality.low ? 2 : seat === mySeat ? 7 : 5;
         for (let i = 0; i < count; i++) {
-          fly(
-            this.fx,
-            (p) => chip(p, 0, 0, wide ? 14 : 17, chipColor(pots?.[index]?.amount ?? this.state.pot)),
+          this.flyChip(
+            wide ? 14 : 17, chipColor(pots?.[index]?.amount ?? this.state.pot),
             [pot[0] + (i - count / 2) * 12, pot[1] + 6], dest,
-            0.52, index * 0.45 + i * 0.055, undefined, 90 + i * 24,
+            0.52, index * 0.45 + i * 0.055, 90 + i * 24,
           );
         }
       }
@@ -2558,25 +2674,33 @@ export class TableView {
     }
   }
 
-  private renderSocialTargets(mode: 'gift' | 'manage', confirm = '') {
+  /** Sends a social or host command; false while disconnected. */
+  private tell(type: string, payload: object = {}) {
+    if (this.offline || !this.state) return false;
+    this.actions.send(type, payload);
+    return true;
+  }
+
+  private setSocial(mode: 'gift' | 'manage' | null, confirm = '') {
+    this.social = mode && { mode, confirm };
+    this.render();
+  }
+
+  private drawSocialTargets(layer: Node, { mode, confirm }: { mode: 'gift' | 'manage'; confirm: string }) {
     const me = this.me();
-    if (!me || this.menu !== 'emoji' || (mode === 'manage' && me.seat !== this.state.hostSeat)) return;
+    if (!me) return;
     const others = this.players().filter((p) => p.seat !== me.seat);
     const wide = this.isWide();
     const row = wide ? 66 : 86;
     const size = wide ? 20 : 24;
     const h = (Math.max(1, others.length) + 1) * row + 28;
-    this.menuLayer.destroyAllChildren();
-    backdrop(this.menuLayer, 145, () => this.setMenu(''));
-    const tray = panel(this.menuLayer, 0, 0, 640, h, { fill: THEME.panel, radius: 24, border: THEME.goldDim });
+    backdrop(layer, 145, () => this.setMenu(''));
+    const tray = panel(layer, 0, 0, 640, h, { fill: THEME.panel, radius: 24, border: THEME.goldDim });
     const top = h / 2 - 14 - row / 2;
     label(tray, mode === 'gift' ? '互动礼物' : '房间管理', 0, top, size + 5, THEME.goldBright, { bold: true });
     button(tray, {
       name: 'socialBack', text: '返回', x: -246, y: top, width: 104, height: row - 14, size, fill: THEME.panelSoft,
-      onClick: () => {
-        this.menuLayer.destroyAllChildren();
-        this.renderMenu();
-      },
+      onClick: () => this.setSocial(null),
     });
     if (!others.length) label(tray, '暂无其他玩家', 0, top - row, size, THEME.muted);
     others.forEach(({ seat, nickname, ready, online }, i) => {
@@ -2588,7 +2712,7 @@ export class TableView {
             name: `gift${id}:${seat}`, text, x: 20 + id * 112, y, width: 100, height: row - 12,
             size: size + 9, fill: THEME.panelSoft,
             onClick: () => {
-              this.actions.send('gift', { id, targetSeat: seat });
+              this.tell('gift', { id, targetSeat: seat });
               this.setMenu('');
             },
           });
@@ -2601,8 +2725,8 @@ export class TableView {
           name, text: confirm === name ? '确认' + text : text, x, y, width: 158, height: row - 12, size,
           fill: action === 'kick' ? THEME.danger : THEME.secondary,
           onClick: () => {
-            if (confirm !== name) return this.renderSocialTargets(mode, name);
-            this.actions.send(action, { seat });
+            if (confirm !== name) return this.setSocial(mode, name);
+            this.tell(action, { seat });
             this.setMenu('');
           },
         });
@@ -2618,15 +2742,18 @@ export class TableView {
   }
 
   private showGift(seat: number, targetSeat: number, gift: string) {
+    if (document.hidden) return;
     if (reducedMotion()) return this.showEmoji(targetSeat, gift);
-    fly(this.fx, (parent) => {
+    const size = this.isWide() ? 48 : 60;
+    fly(this.fx, `gift:${gift}:${size}`, (parent) => {
       const item = node(parent, 0, 0);
-      label(item, gift, 0, 0, this.isWide() ? 48 : 60);
+      label(item, gift, 0, 0, size);
       return item;
     }, this.position(seat), this.position(targetSeat), 0.85);
   }
 
   private showEmoji(seat: number, emoji: string, chat = false) {
+    if (document.hidden) return;
     const wide = this.isWide();
     const { x, y, side } = this.slot(seat);
     const dx = chat ? (wide ? 98 : 116) : (wide ? 56 : 68);

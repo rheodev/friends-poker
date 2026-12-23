@@ -26,6 +26,7 @@ const roomBody = z.object({
   baseStake: z.union([z.literal(1), z.literal(2), z.literal(5)]).default(1),
   turnSeconds: z.union([z.literal(10), z.literal(20), z.literal(30)]).default(20),
   rule235: z.boolean().default(false),
+  requestId: z.string().min(1).max(64).optional(),
 }).refine(({ totalHands, hands }) =>
   totalHands === undefined ? hands !== undefined : hands === undefined || hands === totalHands,
 );
@@ -85,6 +86,9 @@ export function registerRoutes(
     res.json(createGuest(db, body.data.nickname, body.data.avatar));
   });
 
+  // A client that lost the response repeats its requestId and gets the same room back.
+  const created = new Map<string, Promise<{ code: string; roomId: string }>>();
+
   app.post('/api/rooms', requirePlayer, async (req, res) => {
     const body = roomBody.safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: 'INVALID_ACTION' });
@@ -96,10 +100,23 @@ export function registerRoutes(
       turnSeconds: body.data.turnSeconds,
       rule235: body.data.game === 'holdem' ? false : body.data.rule235,
     };
-    const room = await matchMaker.createRoom('game', { host, ...config });
-    // SAFETY: the local 'game' handler always assigns its public code during onCreate.
-    const code = (matchMaker.getLocalRoomById(room.roomId) as unknown as { code: string }).code;
-    res.json({ code, roomId: room.roomId });
+    const create = async () => {
+      const { roomId } = await matchMaker.createRoom('game', { host, ...config });
+      // SAFETY: the local 'game' handler always assigns its public code during onCreate.
+      const { code } = matchMaker.getLocalRoomById(roomId) as unknown as { code: string };
+      return { code, roomId };
+    };
+    if (!body.data.requestId) return void res.json(await create());
+
+    const key = `${host.id}:${body.data.requestId}`;
+    let room = created.get(key);
+    if (!room) {
+      room = create();
+      created.set(key, room);
+      room.catch(() => created.delete(key));
+      setTimeout(() => created.delete(key), 5 * 60_000).unref();
+    }
+    res.json(await room);
   });
 
   app.get('/api/rooms/:code', rateLimit(limits.lookups), requirePlayer, (req, res) => {

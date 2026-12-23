@@ -166,6 +166,29 @@ describe('disconnects', () => {
     expect(t.seat(1).status).toBe('active');
   });
 
+  it('resends the settlement and its remaining time on return', () => {
+    const t = createTable({ players: 2 });
+    t.start();
+    t.table.handle('p0', { type: 'look' });
+    const { cards } = t.last('hand');
+    t.table.leave('p0');
+    t.turn({ type: 'fold' });
+    const settled = t.last('settle');
+    const { deadline } = t.state();
+    expect(deadline).toBe(t.clock.now() + t.timings.settle);
+    t.clock.advance(1_000);
+    t.log.sent.length = 0;
+    t.table.join(player(0));
+    expect(t.log.sent).toEqual([
+      { to: 'p0', type: 'hand', payload: { cards } },
+      { to: 'p0', type: 'settle', payload: settled },
+    ]);
+    expect(t.state().deadline).toBe(deadline);
+    t.clock.advance(t.timings.settle - 1_000);
+    expect(t.state().phase).toBe('DEALING');
+    expect(t.state().deadline).toBe(0);
+  });
+
   it('keeps the countdown running while the actor is offline', () => {
     const t = createTable();
     t.start();

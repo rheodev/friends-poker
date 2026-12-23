@@ -1,9 +1,10 @@
-import { Graphics, Node, sys, tween, Vec3 } from 'cc';
+import { Graphics, isValid, Node, sys, Tween, tween, Vec3 } from 'cc';
 import { CATEGORY, evaluate, is235 } from '../shared/evaluate';
 import { evaluateHoldem, HOLDEM_CATEGORY } from '../shared/holdem-evaluate';
 import { decodeCard, type Card, type HandCards } from '../shared/protocol';
 import { getViewport } from './layout';
-import { color, label, node, reducedMotion, THEME } from './ui';
+import { quality } from './quality';
+import { color, label, node, reducedMotion, setOpacity, THEME } from './ui';
 
 const RANKS: Record<number, string> = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' };
 
@@ -156,7 +157,7 @@ export function drawPokerTable(parent: Node) {
   const cx = 0;
   const cy = vp.landscape ? 34 : 155;
   const railW = vp.landscape ? 1020 : 670;
-  const railH = vp.landscape ? 488 : 850;
+  const railH = vp.landscape ? 488 : 850 + vp.edge;
   const railR = vp.landscape ? 244 : 290;
 
   // Ambient shadow beneath table rail
@@ -203,22 +204,26 @@ export function drawPokerTable(parent: Node) {
   g.fill();
 
   // Soft pool of light rather than a hard edge behind the community cards.
-  for (let i = 0; i < 12; i++) {
-    const inset = 5 + i * 3;
-    g.fillColor = color(tableTheme.light, 12);
+  // Slow GPUs get fewer, stronger layers: overdraw of the whole table is the largest fill cost.
+  const layers = quality.low ? 3 : 12;
+  for (let i = 0; i < layers; i++) {
+    const inset = 5 + (i * 36) / layers;
+    g.fillColor = color(tableTheme.light, 144 / layers);
     g.roundRect(-innerW / 2 + inset, cy - innerH / 2 + inset, innerW - 2 * inset, innerH - 2 * inset, innerR - inset);
     g.fill();
   }
-  for (let i = 0; i < 10; i++) {
-    g.fillColor = color(tableTheme.glow, 7);
-    g.ellipse(0, cy + 12, innerW * (0.46 - i * 0.034), innerH * (0.45 - i * 0.032));
+  const glows = quality.low ? 3 : 10;
+  for (let i = 0; i < glows; i++) {
+    const t = (i * 10) / glows;
+    g.fillColor = color(tableTheme.glow, 70 / glows);
+    g.ellipse(0, cy + 12, innerW * (0.46 - t * 0.034), innerH * (0.45 - t * 0.032));
     g.fill();
   }
 
   // Stable speckle pattern, batched once when the table is laid out.
   g.strokeColor = color(tableTheme.grain, 22);
   g.lineWidth = 1.6;
-  for (let i = 1; i <= 950; i++) {
+  for (let i = 1; i <= (quality.low ? 0 : 950); i++) {
     const x = (i * 0.754877666 % 1 - 0.5) * (innerW - 12);
     const y = (i * 0.569840291 % 1 - 0.5) * (innerH - 12);
     const dx = Math.max(0, Math.abs(x) - innerW / 2 + innerR);
@@ -259,7 +264,7 @@ export function drawPokerTable(parent: Node) {
   if (vp.landscape) {
     g.rect(-fullW / 2, -fullH / 2, fullW, fullH / 2 - 220);
   } else {
-    g.rect(-fullW / 2, -fullH / 2, fullW, fullH / 2 - 460);
+    g.rect(-fullW / 2, -fullH / 2, fullW, fullH / 2 - 460 - vp.edge);
   }
   g.fill();
 
@@ -625,9 +630,40 @@ export function chipStack(parent: Node, x: number, y: number, pot: number, radiu
   return holder;
 }
 
-/** Moves a temporary node along a smooth trajectory from `from` to `to`, then destroys it. */
+const POOL_LIMIT = 24;
+const pools = new Map<string, Node[]>();
+
+/** Reuses a finished effect with the same look, or draws a new one inside a fresh holder. */
+export function takeEffect(layer: Node, key: string, make: (parent: Node) => Node, x: number, y: number) {
+  const pool = pools.get(key);
+  let holder = pool?.pop();
+  while (holder && !isValid(holder, true)) holder = pool!.pop();
+  if (holder) {
+    layer.addChild(holder);
+    holder.setPosition(x, y);
+    holder.setScale(1, 1, 1);
+    holder.angle = 0;
+    setOpacity(holder, 255);
+  } else {
+    holder = node(layer, x, y);
+    make(holder);
+  }
+  return holder;
+}
+
+export function releaseEffect(key: string, holder: Node) {
+  if (!isValid(holder, true)) return;
+  const pool = pools.get(key) ?? [];
+  pools.set(key, pool);
+  if (pool.length >= POOL_LIMIT) return void holder.destroy();
+  holder.removeFromParent();
+  pool.push(holder);
+}
+
+/** Moves a pooled piece along a smooth trajectory; pieces with the same `key` must look the same. */
 export function fly(
   layer: Node,
+  key: string,
   make: (parent: Node) => Node,
   from: [number, number],
   to: [number, number],
@@ -640,31 +676,31 @@ export function fly(
     if (onStart) tween(layer).delay(delay).call(onStart).start();
     return;
   }
-  const holder = node(layer, from[0], from[1]);
-  const piece = make(holder);
   const lift = Math.min(60, Math.hypot(to[0] - from[0], to[1] - from[1]) * 0.19);
-  holder.active = false;
-  tween(layer)
-    .delay(delay)
-    .call(() => {
-      if (!holder.isValid) return;
-      holder.active = true;
-      holder.setScale(0.75, 0.75, 1);
-      onStart?.();
-      tween(piece)
-        .by(duration * 0.45, { position: new Vec3(0, lift, 0) }, { easing: 'quadOut' })
-        .by(duration * 0.55, { position: new Vec3(0, -lift, 0) }, { easing: 'quadIn' })
-        .start();
-      tween(holder)
-        .parallel(
-          tween(holder).to(duration, { position: new Vec3(to[0], to[1], 0) }, { easing: 'sineOut' }),
-          tween(holder)
-            .to(duration * 0.5, { scale: new Vec3(1.06, 1.06, 1) }, { easing: 'quadOut' })
-            .to(duration * 0.5, { scale: new Vec3(1, 1, 1) }),
-          ...(spin !== 0 ? [tween(holder).by(duration, { angle: spin }, { easing: 'quadOut' })] : []),
-        )
-        .call(() => holder.destroy())
-        .start();
-    })
-    .start();
+  const start = () => {
+    onStart?.();
+    const holder = takeEffect(layer, key, make, from[0], from[1]);
+    const piece = holder.children[0];
+    holder.setScale(0.75, 0.75, 1);
+    piece.setPosition(0, 0);
+    tween(piece)
+      .by(duration * 0.45, { position: new Vec3(0, lift, 0) }, { easing: 'quadOut' })
+      .by(duration * 0.55, { position: new Vec3(0, -lift, 0) }, { easing: 'quadIn' })
+      .start();
+    tween(holder)
+      .parallel(
+        tween(holder).to(duration, { position: new Vec3(to[0], to[1], 0) }, { easing: 'sineOut' }),
+        tween(holder)
+          .to(duration * 0.5, { scale: new Vec3(1.06, 1.06, 1) }, { easing: 'quadOut' })
+          .to(duration * 0.5, { scale: new Vec3(1, 1, 1) }),
+        ...(spin !== 0 && !quality.low ? [tween(holder).by(duration, { angle: spin }, { easing: 'quadOut' })] : []),
+      )
+      .call(() => {
+        Tween.stopAllByTarget(piece);
+        releaseEffect(key, holder);
+      })
+      .start();
+  };
+  if (delay) tween(layer).delay(delay).call(start).start();
+  else start();
 }

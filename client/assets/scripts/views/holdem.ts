@@ -2,7 +2,9 @@ import { Label, Node, tween, Vec3 } from 'cc';
 import { holdemOptions } from '../shared/holdem';
 import { bestFiveHoldem } from '../shared/holdem-evaluate';
 import type { Card } from '../shared/protocol';
-import { card, chip, chipColor, decodeBoard, fly, holdemRankInfo } from '../widgets/pieces';
+import { getViewport } from '../widgets/layout';
+import { card, chipColor, decodeBoard, holdemRankInfo } from '../widgets/pieces';
+import { quality } from '../widgets/quality';
 import { sfx } from '../widgets/sound';
 import { showdownEquity } from './holdem-equity';
 import {
@@ -16,12 +18,15 @@ import {
   rect,
   slider,
   THEME,
+  type ButtonOptions,
   type SliderHandle,
 } from '../widgets/ui';
 import {
   LANDSCAPE_OPPONENTS,
   PORTRAIT_OPPONENTS,
   TableView,
+  type DockStatus,
+  type SeatCards,
   type SeatSide,
   type SeatSlot,
   type TableActions,
@@ -77,9 +82,18 @@ export class HoldemView extends TableView {
     this.raiseLayer.setSiblingIndex(this.menuLayer.getSiblingIndex() + 1);
   }
 
-  override relayout() {
+  override refresh() {
     this.drawnBoard = '';
     this.skipBoardAnim = true;
+    super.refresh();
+  }
+
+  override setOffline() {
+    this.closeRaise(false);
+    super.setOffline();
+  }
+
+  override relayout() {
     const wasRaiseOpen = this.raiseOpen;
     const savedAmount = this.raiseAmount;
     this.closeRaise(false);
@@ -114,7 +128,7 @@ export class HoldemView extends TableView {
   }
 
   protected override handY(): number {
-    return this.isWide() ? -126 : -246;
+    return this.isWide() ? -126 : -246 - getViewport().edge;
   }
 
   protected override opponentSlots(count: number, wide: boolean): SeatSlot[] {
@@ -122,8 +136,21 @@ export class HoldemView extends TableView {
     return (wide ? LANDSCAPE_OPPONENTS : PORTRAIT_OPPONENTS)[count];
   }
 
-  protected override extraRenderKey(): unknown[] {
-    return [this.revealedHandNo, this.revealedHands, this.raiseOpen, this.preAction];
+  protected override beforeRender() {
+    this.renderBoard(this.isWide());
+    const { phase, handNo, board = [] } = this.state;
+    if (phase !== 'DEALING' || !handNo || this.revealedHandNo !== handNo || !this.revealedHands.length) {
+      this.equityKey = '';
+      this.equity = undefined;
+      return;
+    }
+    const players = this.players();
+    const viewer = this.me()?.seat;
+    const key = JSON.stringify([handNo, board, this.revealedHands, viewer, players.map((p) => [p.seat, p.status])]);
+    if (key !== this.equityKey) {
+      this.equityKey = key;
+      this.equity = showdownEquity(players, viewer, this.revealedHands, board);
+    }
   }
 
   protected override onHandChanged(handNo: number) {
@@ -295,7 +322,7 @@ export class HoldemView extends TableView {
 
   protected override play(type: string, payload: { amount?: number } = {}) {
     const me = this.me();
-    if (this.pendingBet || !me || this.state?.phase !== 'BETTING' || this.state.turnSeat !== me.seat) return;
+    if (this.blocked || this.pendingBet || !me || this.state?.phase !== 'BETTING' || this.state.turnSeat !== me.seat) return;
     const opts = this.myOptions();
     const amount = payload.amount ?? 0;
     if (type === 'raise' && (!opts.canRaise || !Number.isInteger(amount) || amount < opts.minRaiseTo || amount > opts.maxRaiseTo)) return;
@@ -337,7 +364,7 @@ export class HoldemView extends TableView {
   private buildRaisePanel() {
     this.raiseLayer.destroyAllChildren();
     const wide = this.isWide();
-    const trayY = wide ? -210 : -424;
+    const trayY = wide ? -210 : -424 - getViewport().edge;
     const trayW = wide ? 860 : 696;
     const trayH = wide ? 92 : 162;
 
@@ -418,13 +445,13 @@ export class HoldemView extends TableView {
     tween(tray).to(0.14, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
   }
 
-  protected override renderCenterExtra(potX: number, potY: number, wide: boolean) {
-    // Multi-pot breakdown below main pot at showdown/settlement.
-    if (this.settle?.pots && this.settle.pots.length > 1) {
-      const text = this.settle.pots
-        .map((p, i) => `${i === 0 ? '主池' : `边池${i}`} ${p.amount}`)
-        .join('  ·  ');
-      badge(this.stage, text, potX, potY - (wide ? 46 : 56), {
+  /** Multi-pot breakdown below the main pot at showdown and settlement. */
+  protected override renderCenterExtra(waiting: boolean, potX: number, potY: number, wide: boolean) {
+    const pots = waiting ? [] : this.settle?.pots ?? [];
+    this.part(this.center, 'pots', pots, (layer) => {
+      if (pots.length < 2) return;
+      const text = pots.map((p, i) => `${i === 0 ? '主池' : `边池${i}`} ${p.amount}`).join('  ·  ');
+      badge(layer, text, potX, potY - (wide ? 46 : 56), {
         fill: THEME.panel,
         textFill: THEME.goldBright,
         border: THEME.goldDim,
@@ -433,22 +460,7 @@ export class HoldemView extends TableView {
         height: wide ? 26 : 32,
         alpha: 230,
       });
-    }
-
-    this.renderBoard(wide);
-    const { phase, handNo, board = [] } = this.state;
-    if (phase !== 'DEALING' || !handNo || this.revealedHandNo !== handNo || !this.revealedHands.length) {
-      this.equityKey = '';
-      this.equity = undefined;
-      return;
-    }
-    const players = this.players();
-    const viewer = this.me()?.seat;
-    const key = JSON.stringify([handNo, board, this.revealedHands, viewer, players.map(p => [p.seat, p.status])]);
-    if (key !== this.equityKey) {
-      this.equityKey = key;
-      this.equity = showdownEquity(players, viewer, this.revealedHands, board);
-    }
+    });
   }
 
   private markBestFive(face: Node, value: Card, width: number) {
@@ -571,7 +583,7 @@ export class HoldemView extends TableView {
             : [-96, -2];
     }
     return side === 'self'
-      ? [260, 344]
+      ? [260, 344 + getViewport().edge]
       : side === 'left'
         ? [94, -68]
         : side === 'right'
@@ -579,48 +591,45 @@ export class HoldemView extends TableView {
           : [-108, -6];
   }
 
-  protected override renderSeatCards(
-    seat: Node,
-    player: any,
-    isMe: boolean,
+  protected override seatCards(player: any): SeatCards {
+    const { phase, handNo, board } = this.state;
+    const shown =
+      this.settle?.hands.find((h) => h.seat === player.seat)?.cards ??
+      this.revealedHands.find((h) => h.seat === player.seat)?.cards;
+    if (shown) return { shown, board: board ?? [] };
+    const inHand = player.status === 'active' || player.status === 'allin';
+    const initialDeal = phase === 'DEALING' && this.holeDealtHandNo !== handNo;
+    return { backs: inHand && !initialDeal && phase !== 'WAITING' };
+  }
+
+  protected override drawSeatCards(
+    layer: Node,
+    { shown, backs, board = [] }: SeatCards,
     side: SeatSide,
     y: number,
     wide: boolean,
   ) {
-    const { phase } = this.state;
-    const shown =
-      this.settle?.hands.find((h) => h.seat === player.seat) ??
-      this.revealedHands.find((h) => h.seat === player.seat);
-
-    if (!isMe && shown) {
+    if (shown) {
       const cx = side === 'left' ? (wide ? 98 : 96) : side === 'right' ? (wide ? -98 : -96) : 0;
       const cy = side === 'top' ? (wide ? -104 : -132) : wide ? 16 : y < 120 ? 54 : 14;
       const cw = wide ? 42 : 46;
       const step = wide ? 38 : 40;
-      shown.cards.forEach((c, i) => card(seat, cx + (i - 0.5) * step, cy, cw, c, (0.5 - i) * 6));
-      const boardCards = decodeBoard(this.state.board ?? []);
-      if (shown.cards.length === 2 && boardCards.length >= 3) {
-        const rank = holdemRankInfo([...shown.cards, ...boardCards]);
-        if (rank.text) {
-          badge(seat, rank.text, cx, cy - (wide ? 34 : 38), {
-            fill: rank.tier === 'epic' ? '#6e1d19' : THEME.panel,
-            textFill: rank.tier === 'low' ? THEME.muted : THEME.goldBright,
-            border: rank.tier === 'epic' ? THEME.gold : THEME.border,
-            size: wide ? 14 : 17,
-            height: wide ? 22 : 26,
-          });
-        }
-      }
-      return;
-    }
-
-    const inHand = player.status === 'active' || player.status === 'allin';
-    const initialDeal = phase === 'DEALING' && this.holeDealtHandNo !== this.state.handNo;
-    if (!isMe && inHand && !initialDeal && phase !== 'WAITING') {
+      shown.forEach((c, i) => card(layer, cx + (i - 0.5) * step, cy, cw, c, (0.5 - i) * 6));
+      if (shown.length !== 2 || board.length < 3) return;
+      const rank = holdemRankInfo([...shown, ...decodeBoard(board)]);
+      if (!rank.text) return;
+      badge(layer, rank.text, cx, cy - (wide ? 34 : 38), {
+        fill: rank.tier === 'epic' ? '#6e1d19' : THEME.panel,
+        textFill: rank.tier === 'low' ? THEME.muted : THEME.goldBright,
+        border: rank.tier === 'epic' ? THEME.gold : THEME.border,
+        size: wide ? 14 : 17,
+        height: wide ? 22 : 26,
+      });
+    } else if (backs) {
       const cx = side === 'left' ? (wide ? 72 : 74) : side === 'right' ? (wide ? -72 : -74) : wide ? 72 : 84;
       const cy = side === 'top' ? -2 : 4;
       [0, 1].forEach((i) =>
-        card(seat, cx + (i - 0.5) * (wide ? 14 : 15), cy, wide ? 26 : 29, undefined, (0.5 - i) * 10),
+        card(layer, cx + (i - 0.5) * (wide ? 14 : 15), cy, wide ? 26 : 29, undefined, (0.5 - i) * 10),
       );
     }
   }
@@ -696,34 +705,28 @@ export class HoldemView extends TableView {
     }
   }
 
-  protected override renderActionBar(dock: Node, me: any, myTurn: boolean, wide: boolean, dockW: number) {
-    const { phase, turnSeat, handNo, totalHands } = this.state;
+  protected override actionBar(me: any, myTurn: boolean, wide: boolean): { status: DockStatus; buttons: ButtonOptions[] } {
+    const { phase, turnSeat, handNo } = this.state;
     const turnPlayer = this.players().find((p) => p.seat === turnSeat);
-    let statusText = '';
-    let statusColor = THEME.muted;
+    const status: DockStatus = { text: '', fill: THEME.muted };
     if (myTurn) {
-      statusText = '轮到你行动';
-      statusColor = THEME.goldBright;
+      status.text = '轮到你行动';
+      status.fill = THEME.goldBright;
     } else if (phase === 'BETTING' && turnPlayer) {
-      statusText = `等待 ${turnPlayer.nickname} 行动…`;
+      status.text = `等待 ${turnPlayer.nickname} 行动…`;
     } else if (phase === 'DEALING') {
-      statusText = this.holeDealtHandNo === handNo ? '正在发公共牌…' : '正在发牌…';
+      status.text = this.holeDealtHandNo === handNo ? '正在发公共牌…' : '正在发牌…';
     } else if (phase === 'SETTLING') {
-      const leftSec =
-        this.settleEndsAt > 0 ? Math.max(1, Math.ceil((this.settleEndsAt - Date.now()) / 1000)) : 8;
-      statusText =
-        handNo >= totalHands ? '本局结算 · 即将进入总结算' : `本局结算 · ${leftSec}s 后开始下一局`;
-      statusColor = THEME.goldBright;
+      status.text = '本局结算中…';
+      status.fill = THEME.goldBright;
     }
-    this.renderActionStatus(dock, statusText, statusColor, myTurn, wide, dockW);
 
     const opts = this.myOptions();
     if (!myTurn && phase === 'BETTING' && turnPlayer && me.status === 'active' && me.online) {
-      const { turnSeq } = this.state;
-      (['check', 'checkFold'] as const).forEach((action, i) => {
+      const buttons = (['check', 'checkFold'] as const).map((action, i) => {
         const selected = this.preAction === action;
         const text = action === 'check' ? '自动过牌' : '过牌或弃牌';
-        button(dock, {
+        return {
           name: `pre-${action}`,
           text: selected ? `取消${text}` : text,
           x: (i - 0.5) * (wide ? 338 : 342),
@@ -736,13 +739,12 @@ export class HoldemView extends TableView {
           border: selected ? THEME.goldBright : THEME.border,
           enabled: action === 'checkFold' || opts.canCheck,
           onClick: () => {
-            if (this.state?.phase !== 'BETTING' || this.state.turnSeq !== turnSeq) return;
-            this.preAction = selected ? null : action;
+            this.preAction = this.preAction === action ? null : action;
             this.render();
           },
-        });
+        };
       });
-      return;
+      return { status, buttons };
     }
 
     const canFold = myTurn && !opts.canCheck;
@@ -793,34 +795,22 @@ export class HoldemView extends TableView {
         onClick: () => (this.raiseOpen ? this.closeRaise(true) : this.openRaise()),
       },
     ];
-
-    const stepX = wide ? 268 : 230;
-    const btnW = wide ? 248 : 214;
-    const btnH = wide ? 56 : 92;
-    const btnY = wide ? -10 : -14;
-
-    actions.forEach((act, i) => {
-      button(dock, {
-        name: act.name,
-        text: act.text,
-        subtext: act.subtext,
-        hotkey: act.hotkey,
-        x: (i - 1) * stepX,
-        y: btnY,
-        width: btnW,
-        height: btnH,
+    return {
+      status,
+      buttons: actions.map((act, i) => ({
+        ...act,
+        x: (i - 1) * (wide ? 268 : 230),
+        y: wide ? -10 : -14,
+        width: wide ? 248 : 214,
+        height: wide ? 56 : 92,
         radius: wide ? 14 : 18,
         size: wide ? (act.subtext ? 20 : 23) : act.subtext ? 26 : 30,
         subSize: wide ? 15 : 20,
-        fill: act.fill,
-        border: act.border,
-        enabled: act.enabled,
-        onClick: act.onClick,
-      });
-    });
+      })),
+    };
   }
 
-  protected override renderGameMenu(_wide: boolean, _me: any) {
+  protected override drawGameMenu() {
     // Raise panel lives on dedicated `raiseLayer` so unrelated renders never interrupt dragging.
   }
 
@@ -934,12 +924,12 @@ export class HoldemView extends TableView {
             this.showActionBubble(player.seat, `跟注 +${added}`, 'call');
           }
         }
-        const count = Math.min(5, Math.max(1, Math.ceil(added / 20)));
+        const count = quality.low ? 1 : Math.min(5, Math.max(1, Math.ceil(added / 20)));
         const from = this.position(player.seat);
         for (let i = 0; i < count; i++) {
-          fly(
-            this.fx,
-            (p) => chip(p, 0, 0, wide ? 13 : 16, chipColor(added)),
+          this.flyChip(
+            wide ? 13 : 16,
+            chipColor(added),
             [from[0] + (i - 1) * 8, from[1]],
             [pot[0] - 42 + (i - 1) * 9, pot[1] + 6],
             0.34,
@@ -958,14 +948,7 @@ export class HoldemView extends TableView {
 
     if (anyBet) {
       tween(this.fx).delay(0.32).call(() => sfx.play(isRaiseSound ? 'raise' : 'chip')).start();
-      if (this.potNode?.isValid) {
-        tween(this.potNode)
-          .delay(0.28)
-          .to(0.1, { scale: new Vec3(1.12, 1.12, 1) }, { easing: 'quadOut' })
-          .to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' })
-          .start();
-      }
+      this.pulsePot();
     }
-
   }
 }

@@ -4,6 +4,7 @@ import {
   EditBox,
   EventTouch,
   Graphics,
+  isValid,
   Label,
   Node,
   sys,
@@ -73,6 +74,22 @@ export function node(parent: Node, x = 0, y = 0, width = 0, height = 0, name = '
   child.addComponent(UITransform).setContentSize(width, height);
   child.setPosition(x, y);
   return child;
+}
+
+const drawnKeys = new WeakMap<Node, string>();
+
+/** A named child layer that stays in place and redraws only when `key` or the viewport changes. */
+export function section(parent: Node, name: string, key: unknown, draw: (layer: Node) => void) {
+  // Strict: a layer destroyed earlier this frame is still listed among the children.
+  const layer = parent.children.find((c) => c.name === name && isValid(c, true)) ?? node(parent, 0, 0, 0, 0, name);
+  const { landscape, visibleW, visibleH, edge } = getViewport();
+  const next = JSON.stringify([landscape, visibleW, visibleH, edge, key]);
+  if (drawnKeys.get(layer) !== next) {
+    drawnKeys.set(layer, next);
+    layer.destroyAllChildren();
+    draw(layer);
+  }
+  return layer;
 }
 
 export function setOpacity(target: Node, value: number) {
@@ -323,6 +340,7 @@ export function onTap(
     resetCursor();
     if (finger === undefined) resize(1, 0.1);
   });
+  target.on(Node.EventType.NODE_DESTROYED, () => hovered && resetCursor());
 
   target.on(Node.EventType.TOUCH_START, (event: EventTouch) => {
     if (finger !== undefined) return;
@@ -798,6 +816,7 @@ export function slider(parent: Node, options: SliderOptions): SliderHandle {
     }
   });
   holder.on(Node.EventType.MOUSE_LEAVE, () => resetCursor());
+  holder.on(Node.EventType.NODE_DESTROYED, () => resetCursor());
 
   draw();
   return {

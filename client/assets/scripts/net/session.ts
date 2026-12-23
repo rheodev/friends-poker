@@ -37,21 +37,42 @@ export function forgetLogin() {
   sys.localStorage.removeItem(PROFILE_KEY);
 }
 
-async function request(path: string, body?: object): Promise<any> {
+const REQUEST_TIMEOUT = 8000;
+
+/** `retries` only covers lost connections; an answer from the server is final. */
+async function request(path: string, body?: object, retries = body ? 0 : 2): Promise<any> {
+  for (;;) {
+    try {
+      return await requestOnce(path, body);
+    } catch (error) {
+      if (error instanceof ApiError || retries-- <= 0) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+  }
+}
+
+async function requestOnce(path: string, body?: object): Promise<any> {
   const headers: Record<string, string> = {};
   if (token()) headers.Authorization = `Bearer ${token()}`;
   if (body) headers['Content-Type'] = 'application/json';
-  const response = await fetch(SERVER + path, {
-    method: body ? 'POST' : 'GET',
-    headers,
-    body: body && JSON.stringify(body),
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    if (response.status === 401) forgetLogin();
-    throw new ApiError(data.error);
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT);
+  try {
+    const response = await fetch(SERVER + path, {
+      method: body ? 'POST' : 'GET',
+      headers,
+      body: body && JSON.stringify(body),
+      signal: abort.signal,
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      if (response.status === 401) forgetLogin();
+      throw new ApiError(data.error);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
   }
-  return data;
 }
 
 /** The server has no profile update, so a changed name or avatar is a new guest. */
@@ -73,11 +94,25 @@ export interface RoomConfig {
   rule235: boolean;
 }
 
-export const createRoom = ({ game, totalHands, baseStake, turnSeconds, rule235 }: RoomConfig) =>
-  request('/api/rooms', { game, totalHands, baseStake, turnSeconds, rule235: game === 'zjh' && rule235 }) as Promise<{
-    code: string;
-    roomId: string;
-  }>;
+/** Kept until a creation is confirmed, so trying again after a lost answer finds the same room. */
+let unconfirmed: { config: string; requestId: string } | null = null;
+
+export async function createRoom({ game, totalHands, baseStake, turnSeconds, rule235 }: RoomConfig) {
+  const body = { game, totalHands, baseStake, turnSeconds, rule235: game === 'zjh' && rule235 };
+  const config = JSON.stringify(body);
+  if (unconfirmed?.config !== config) {
+    // crypto.randomUUID is missing on plain-HTTP LAN addresses.
+    const requestId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    unconfirmed = { config, requestId };
+  }
+  const room: { code: string; roomId: string } = await request(
+    '/api/rooms',
+    { ...body, requestId: unconfirmed.requestId },
+    1,
+  );
+  unconfirmed = null;
+  return room;
+}
 
 export const findRoom = async (code: string): Promise<{ roomId: string; game: GameType }> => {
   const res = await request(`/api/rooms/${encodeURIComponent(code)}`);

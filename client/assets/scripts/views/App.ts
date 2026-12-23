@@ -12,6 +12,7 @@ import {
 } from '../net/session';
 import type { GameType, RankEntry } from '../shared/protocol';
 import { getViewport, resetCursor, syncViewport } from '../widgets/layout';
+import { sampleFrame } from '../widgets/quality';
 import { color, label, node, panel, setOpacity, THEME } from '../widgets/ui';
 import { renderFinal } from './final';
 import { HoldemView } from './holdem';
@@ -43,7 +44,8 @@ export class App extends Component {
   private mode: 'lobby' | 'table' | 'final' = 'lobby';
   private lastRanking: RankEntry[] = [];
   private isHost = false;
-  private busy = false;
+  /** Text of the request in flight; blocks a second one. */
+  private busy = '';
   private notice = '';
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -51,8 +53,11 @@ export class App extends Component {
     if (this.resizeTimer) clearTimeout(this.resizeTimer);
     this.resizeTimer = setTimeout(() => {
       this.resizeTimer = null;
+      // The on-screen keyboard resizes the page; redrawing would drop the field being edited.
+      if (this.editing()) return;
       const vp = syncViewport();
       if (!vp.changed) return;
+      this.placeLayers();
       if (this.mode === 'table' && this.table) {
         this.table.relayout();
       } else if (this.mode === 'final' && this.lastRanking.length > 0) {
@@ -61,6 +66,10 @@ export class App extends Component {
         this.showLobby();
       }
     }, 60);
+  };
+
+  private readonly onVisible = () => {
+    if (!document.hidden) this.table?.refresh();
   };
 
   private readonly onKeyDown = (event: KeyboardEvent) => {
@@ -100,14 +109,18 @@ export class App extends Component {
   };
 
   start() {
+    document.getElementById('boot')?.remove();
     syncViewport();
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('focusout', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
+    document.addEventListener('visibilitychange', this.onVisible);
 
     const camera = this.node.getComponentInChildren(Camera)!;
     camera.clearColor = color(THEME.bgDeep);
     this.screen = node(this.node);
     this.banner = node(this.node);
+    this.placeLayers();
     this.form = initialForm();
     this.showLobby();
     // An invite link or a refresh goes straight back to the table.
@@ -116,14 +129,28 @@ export class App extends Component {
 
   onDestroy() {
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('focusout', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
+    document.removeEventListener('visibilitychange', this.onVisible);
     if (this.resizeTimer) clearTimeout(this.resizeTimer);
     this.link?.close();
     resetCursor();
   }
 
-  update() {
+  update(dt: number) {
     this.table?.tick();
+    if (sampleFrame(dt)) this.table?.relayout();
+  }
+
+  private editing() {
+    const tag = document.activeElement?.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA';
+  }
+
+  private placeLayers() {
+    const { safeX, safeY } = getViewport();
+    this.screen.setPosition(safeX, safeY);
+    this.banner.setPosition(safeX, safeY);
   }
 
   private clear() {
@@ -150,11 +177,8 @@ export class App extends Component {
     this.clear();
     this.mode = 'lobby';
     this.notice = '';
-    renderLobby(this.screen, this.form, {
-      redraw: () => this.showLobby(),
-      create: () => void this.enter(true),
-      join: () => void this.enter(false),
-    });
+    this.drawLobby();
+    if (this.busy) return this.showBannerStatus(this.busy, -598, -314);
     if (notice) {
       const vp = getViewport();
       const y = vp.landscape ? -314 : -598;
@@ -171,6 +195,17 @@ export class App extends Component {
       tween(pill).to(0.2, { position: new Vec3(0, y, 0) }, { easing: 'cubicOut' }).start();
       tween(op).to(0.2, { opacity: 255 }).start();
     }
+  }
+
+  private drawLobby() {
+    renderLobby(this.screen, this.form, {
+      redraw: () => {
+        if (!this.busy) this.banner.destroyAllChildren();
+        this.drawLobby();
+      },
+      create: () => void this.enter(true),
+      join: () => void this.enter(false),
+    });
   }
 
   private showFinal(ranking: RankEntry[]) {
@@ -208,8 +243,8 @@ export class App extends Component {
     const nickname = this.form.nickname.trim();
     if (!nickname) return this.showLobby('请输入昵称');
     if (!create && !/^\d{6}$/.test(this.form.code)) return this.showLobby('请输入 6 位房号');
-    this.busy = true;
-    this.showBannerStatus(create ? '正在创建房间…' : '正在加入房间…', -598, -314);
+    this.busy = create ? '正在创建房间…' : '正在加入房间…';
+    this.showBannerStatus(this.busy, -598, -314);
     try {
       const profile = await login(nickname, this.form.avatar);
       let { code } = this.form;
@@ -221,15 +256,15 @@ export class App extends Component {
       } else {
         ({ roomId, game } = await findRoom(code));
       }
+      this.busy = '';
       this.form.code = code;
       this.showTable(roomId, code, game, profile);
     } catch (error) {
+      this.busy = '';
       const reason = error instanceof ApiError ? error.message : '';
       if (reason === 'ROOM_NOT_FOUND') setRoomInUrl('');
       if (reason === 'UNAUTHORIZED') forgetLogin();
       this.showLobby(MESSAGES[reason] ?? '连接失败，请重试');
-    } finally {
-      this.busy = false;
     }
   }
 
@@ -261,12 +296,8 @@ export class App extends Component {
         this.table?.resync();
       },
       offline: () => {
-        if (this.mode === 'final') {
-          // Close after Link has scheduled its retry so close() can cancel it.
-          queueMicrotask(() => this.returnToLobby('连接已断开，已返回大厅'));
-          return;
-        }
-        this.showBannerStatus('网络波动，重新连接中…', 530, 250);
+        this.table?.setOffline();
+        this.showBannerStatus('网络波动，重新连接中…', 530 + getViewport().edge, 250);
       },
       state: (state) => {
         const host = state.players?.[state.hostSeat]?.playerId === profile.playerId;
@@ -274,11 +305,17 @@ export class App extends Component {
           this.isHost = host;
           if (this.mode === 'final') this.showFinal(this.lastRanking);
         }
+        // A rematch started while this player was disconnected.
+        if (this.mode === 'final' && state.phase !== 'ENDED') this.mountTable(game, profile);
         this.table?.setState(state);
       },
       message: (type, payload) => {
         if (type === 'kicked') return this.returnToLobby(MESSAGES.kicked);
-        if (type === 'finalResult') return this.showFinal(payload.ranking);
+        if (type === 'finalResult') {
+          // Sent again after reconnecting to a page that already shows it.
+          if (this.mode === 'final' && JSON.stringify(payload.ranking) === JSON.stringify(this.lastRanking)) return;
+          return this.showFinal(payload.ranking);
+        }
         if (type === 'rematch') {
           // The next state belongs to the new match on this same connection.
           this.mountTable(game, profile);

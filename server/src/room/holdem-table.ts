@@ -102,7 +102,7 @@ export class HoldemTable extends BaseTable<HoldemPlayCommand> {
   }
 
   protected onReconnect(member: Member): void {
-    if (!this.hand || this.hand.result) return;
+    if (!this.hand) return;
     const held = this.hand.players.find((p) => p.seat === member.seat);
     if (held) {
       this.options.io.send(member.playerId, 'hand', {
@@ -110,7 +110,8 @@ export class HoldemTable extends BaseTable<HoldemPlayCommand> {
         cards: held.cards,
       });
     }
-    if (this.hand.revealed) {
+    // After the result, the settle message carries the revealed hands.
+    if (this.hand.revealed && !this.hand.result) {
       const hands = this.hand.players
         .filter((p) => p.status !== 'folded')
         .map((p) => ({ seat: p.seat, cards: p.cards }));

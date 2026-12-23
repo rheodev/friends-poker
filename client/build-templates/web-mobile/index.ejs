@@ -27,6 +27,17 @@
   <link rel="stylesheet" type="text/css" href="<%= cssUrl %>"/>
 </head>
 <body>
+  <button id="boot" aria-label="加载中" disabled onclick="location.reload()"></button>
+  <script>
+    // Script load errors do not bubble, so listen in the capture phase.
+    addEventListener('error', function (e) {
+      var boot = document.getElementById('boot');
+      if (boot && e.target.tagName === 'SCRIPT') {
+        boot.disabled = false;
+        boot.setAttribute('aria-label', '重新加载');
+      }
+    }, true);
+  </script>
   <div id="GameDiv" cc_exact_fit_screen="true">
     <div id="Cocos3dGameContainer">
       <canvas id="GameCanvas" oncontextmenu="event.preventDefault()" tabindex="99"></canvas>

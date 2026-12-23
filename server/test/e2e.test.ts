@@ -83,6 +83,15 @@ describe('over the network', () => {
       game: 'zjh',
     });
     expect((await api(`/api/rooms/abc`, undefined, tokens[1])).status).toBe(404);
+
+    const repeat = (token: string, requestId = 'tap-1') =>
+      api('/api/rooms', { hands: 10, requestId }, token);
+    const [first, second] = await Promise.all([repeat(tokens[0]), repeat(tokens[0])]);
+    expect(first.status).toBe(200);
+    expect(second.body).toEqual(first.body);
+    expect((await repeat(tokens[0])).body).toEqual(first.body);
+    expect((await repeat(tokens[1])).body.code).not.toBe(first.body.code);
+    expect((await repeat(tokens[0], 'tap-2')).body.code).not.toBe(first.body.code);
   });
 
   it('rejects bad tokens and direct room creation', async () => {

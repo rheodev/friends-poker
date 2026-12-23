@@ -37,6 +37,7 @@ input.cocosEditBox::selection {
 
 body {
   position: absolute;
+  isolation: isolate;
   top: 0;
   left: 0;
   width: 100%;
@@ -60,6 +61,39 @@ body {
 
 canvas {
   background-color: rgba(0, 0, 0, 0);
+}
+
+/* The canvas covers this as soon as the engine draws; App removes it. */
+#boot {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 3px solid rgba(240, 196, 81, 0.2);
+  border-top-color: #f0c451;
+  border-radius: 50%;
+  background: none;
+  color: #f0c451;
+  font-size: 28px;
+  line-height: 1;
+  z-index: -1;
+  animation: boot 0.9s linear infinite;
+}
+
+#boot:enabled {
+  z-index: 1;
+  border-color: #f0c451;
+  animation: none;
+}
+
+#boot:enabled::before {
+  content: "\21bb";
+}
+
+@keyframes boot {
+  to { transform: rotate(360deg); }
 }
 
 #GameDiv, #Cocos3dGameContainer, #GameCanvas {

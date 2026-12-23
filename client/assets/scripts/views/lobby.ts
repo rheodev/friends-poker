@@ -3,7 +3,7 @@ import { loadGame, loadProfile, roomInUrl, saveGame, type RoomConfig } from '../
 import type { GameType } from '../shared/protocol';
 import { getViewport } from '../widgets/layout';
 import { AVATARS, avatar, card, drawParlourBackdrop } from '../widgets/pieces';
-import { button, circle, color, drawIcon, input, label, node, onTap, panel, ring, THEME } from '../widgets/ui';
+import { button, circle, color, drawIcon, input, label, node, onTap, panel, ring, section, THEME } from '../widgets/ui';
 
 export interface LobbyForm extends RoomConfig {
   nickname: string;
@@ -207,26 +207,55 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
 
 export function renderLobby(root: Node, form: LobbyForm, actions: LobbyActions) {
   const vp = getViewport();
-  drawParlourBackdrop(root);
+  section(root, 'backdrop', null, drawParlourBackdrop);
+  // The option parts redraw on a tap; the parts with a text field keep their nodes and focus.
+  const { nickname: _name, code: _code, avatar: picked, ...config } = form;
+  section(root, 'crest', form.game, (layer) => drawHeroCrest(layer, vp.landscape ? 268 : 530, vp.landscape, form.game));
+  section(root, 'profile', null, (layer) =>
+    vp.landscape ? drawWideProfile(layer, form) : drawTallProfile(layer, form));
+  section(root, 'avatars', picked, (layer) => drawAvatars(layer, form, actions, vp.landscape));
+  section(root, 'create', config, (layer) => renderCreate(layer, form, actions, vp.landscape));
+  section(root, 'join', null, (layer) =>
+    vp.landscape ? drawWideJoin(layer, form, actions) : drawTallJoin(layer, form, actions));
+}
 
-  if (vp.landscape) {
-    renderLandscapeLobby(root, form, actions);
-    return;
-  }
+/** Current avatar and the choices, laid over the profile card. */
+function drawAvatars(root: Node, form: LobbyForm, actions: LobbyActions, wide: boolean) {
+  const card = node(root, wide ? -280 : 0, wide ? -42 : 236);
+  const preview = node(card, wide ? -182 : -232, wide ? 112 : 88);
+  ring(preview, 0, 0, wide ? 46 : 48, THEME.gold, 3, wide ? 215 : 210);
+  avatar(preview, form.avatar, 0, 0, wide ? 40 : 42);
 
-  // Portrait H5 layout (750 x 1334)
-  drawHeroCrest(root, 530, false, form.game);
+  AVATARS.forEach((_, i) => {
+    const col = i % 4;
+    const row = Math.floor(i / 4);
+    const x = wide ? -168 + col * 112 : -216 + col * 144;
+    const y = wide ? -54 - row * 104 : -26 - row * 90;
+    const selected = i === form.avatar;
+    const choice = node(card, x, y, wide ? 92 : 108, wide ? 92 : 82, `btn:avatar${i}`);
+    if (selected) {
+      ring(choice, 0, 0, 40, THEME.gold, wide ? 3.5 : 4, 240);
+      ring(choice, 0, 0, 45, THEME.goldBright, 1.5, 90);
+    }
+    avatar(choice, i, 0, 0, selected ? 34 : 31);
+    if (selected) {
+      const tick = circle(choice, wide ? 26 : 27, wide ? -24 : -23, wide ? 12 : 13, THEME.gold, 255, THEME.panel, 2);
+      drawIcon(tick, 'check', 0, 0, wide ? 13 : 14, THEME.bgDeep);
+    }
+    onTap(choice, () => {
+      form.avatar = i;
+      actions.redraw();
+    });
+  });
+}
 
+function drawTallProfile(root: Node, form: LobbyForm) {
   const profileCard = panel(root, 0, 236, 650, 312, {
     fill: THEME.panel,
     alpha: 235,
     radius: 26,
     border: THEME.border,
   });
-
-  const preview = node(profileCard, -232, 88);
-  ring(preview, 0, 0, 48, THEME.gold, 3, 210);
-  avatar(preview, form.avatar, 0, 0, 42);
 
   const name = input(profileCard, {
     name: 'nickname',
@@ -269,31 +298,9 @@ export function renderLobby(root: Node, form: LobbyForm, actions: LobbyActions) 
   div.moveTo(-290, 0);
   div.lineTo(290, 0);
   div.stroke();
+}
 
-  AVATARS.forEach((_, i) => {
-    const col = i % 4;
-    const row = Math.floor(i / 4);
-    const x = -216 + col * 144;
-    const y = -26 - row * 90;
-    const selected = i === form.avatar;
-    const choice = node(profileCard, x, y, 108, 82, `btn:avatar${i}`);
-    if (selected) {
-      ring(choice, 0, 0, 40, THEME.gold, 4, 240);
-      ring(choice, 0, 0, 45, THEME.goldBright, 1.5, 90);
-    }
-    avatar(choice, i, 0, 0, selected ? 34 : 31);
-    if (selected) {
-      const tick = circle(choice, 27, -23, 13, THEME.gold, 255, THEME.panel, 2);
-      drawIcon(tick, 'check', 0, 0, 14, THEME.bgDeep);
-    }
-    onTap(choice, () => {
-      form.avatar = i;
-      actions.redraw();
-    });
-  });
-
-  renderCreate(root, form, actions, false);
-
+function drawTallJoin(root: Node, form: LobbyForm, actions: LobbyActions) {
   const joinCard = panel(root, 0, -470, 650, 148, {
     fill: THEME.panel,
     alpha: 235,
@@ -333,10 +340,7 @@ export function renderLobby(root: Node, form: LobbyForm, actions: LobbyActions) 
   });
 }
 
-/** PC Web Landscape two-column parlour lobby (1280 x 720). */
-function renderLandscapeLobby(root: Node, form: LobbyForm, actions: LobbyActions) {
-  drawHeroCrest(root, 268, true, form.game);
-
+function drawWideProfile(root: Node, form: LobbyForm) {
   // Left Card: Player Profile & Avatar Grid
   const profileCard = panel(root, -280, -42, 520, 464, {
     fill: THEME.panel,
@@ -347,10 +351,6 @@ function renderLandscapeLobby(root: Node, form: LobbyForm, actions: LobbyActions
 
   label(profileCard, '玩家身份', -224, 192, 22, THEME.goldBright, { bold: true, align: 'left', maxWidth: 200 });
   label(profileCard, '昵称与头像', 224, 192, 18, THEME.muted, { align: 'right', maxWidth: 160 });
-
-  const preview = node(profileCard, -182, 112);
-  ring(preview, 0, 0, 46, THEME.gold, 3, 215);
-  avatar(preview, form.avatar, 0, 0, 40);
 
   const name = input(profileCard, {
     name: 'nickname',
@@ -396,31 +396,9 @@ function renderLandscapeLobby(root: Node, form: LobbyForm, actions: LobbyActions
   div.stroke();
 
   label(profileCard, '选择头像', -224, 14, 18, THEME.muted, { align: 'left', maxWidth: 160 });
+}
 
-  AVATARS.forEach((_, i) => {
-    const col = i % 4;
-    const row = Math.floor(i / 4);
-    const x = -168 + col * 112;
-    const y = -54 - row * 104;
-    const selected = i === form.avatar;
-    const choice = node(profileCard, x, y, 92, 92, `btn:avatar${i}`);
-    if (selected) {
-      ring(choice, 0, 0, 40, THEME.gold, 3.5, 240);
-      ring(choice, 0, 0, 45, THEME.goldBright, 1.5, 90);
-    }
-    avatar(choice, i, 0, 0, selected ? 34 : 31);
-    if (selected) {
-      const tick = circle(choice, 26, -24, 12, THEME.gold, 255, THEME.panel, 2);
-      drawIcon(tick, 'check', 0, 0, 13, THEME.bgDeep);
-    }
-    onTap(choice, () => {
-      form.avatar = i;
-      actions.redraw();
-    });
-  });
-
-  renderCreate(root, form, actions, true);
-
+function drawWideJoin(root: Node, form: LobbyForm, actions: LobbyActions) {
   const joinCard = panel(root, 280, -228, 520, 92, {
     fill: THEME.panel,
     alpha: 238,

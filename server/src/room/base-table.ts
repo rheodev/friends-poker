@@ -158,6 +158,8 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
     this.onReconnect(member);
     if (this.phase === 'ENDED') {
       this.options.io.send(member.playerId, 'finalResult', { ranking: this.ranking() });
+    } else if (this.phase === 'SETTLING') {
+      this.options.io.send(member.playerId, 'settle', this.settleMessage);
     } else if (this.phase === 'WAITING' && this.handNo > 0) {
       this.startHand();
     }
@@ -282,7 +284,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
       dealerSeat: this.dealerSeat,
       turnSeat: this.phase === 'BETTING' ? game.turnSeat : -1,
       turnSeq: this.turnSeq,
-      deadline: this.phase === 'BETTING' ? this.deadline : 0,
+      deadline: this.phase === 'BETTING' || this.phase === 'SETTLING' ? this.deadline : 0,
       serverTime: this.options.clock.now(),
       round: game.round,
       level: game.level,
@@ -460,6 +462,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
     const message = this.settleMessage!;
     this.timer?.clear();
     this.phase = 'SETTLING';
+    this.deadline = this.options.clock.now() + this.options.timings.settle;
     for (const { seat, delta } of message.deltas) {
       const member = this.members.get(seat)!;
       member.score += delta;

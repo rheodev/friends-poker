@@ -122,6 +122,12 @@ describe('holdem table scenarios', () => {
     expect(t.state().phase).toBe('SETTLING');
     expect(t.state().board).toHaveLength(5);
 
+    // Returning during the settlement brings back the own hand and the result.
+    t.table.leave('p0');
+    t.log.sent.length = 0;
+    t.table.join(player(0));
+    expect(t.log.sent.map((m) => [m.to, m.type])).toEqual([['p0', 'hand'], ['p0', 'settle']]);
+
     // Whoever busted (stack 0) automatically rebuys to 200 on the next hand, score stays negative.
     const busted = t.state().players.find((p) => p.stack === 0);
     if (busted) {
