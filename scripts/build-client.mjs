@@ -7,7 +7,7 @@ const creator =
   process.env.COCOS_CREATOR ?? '/Applications/CocosCreator.app/Contents/MacOS/CocosCreator';
 const project = fileURLToPath(new URL('../client', import.meta.url));
 const options =
-  'platform=web-mobile;debug=false;name=炸金花;md5Cache=true;startScene=08c29471-95d9-4721-a737-a3dd9f38d94e';
+  'platform=web-mobile;debug=false;name=好友牌局;md5Cache=true;startScene=08c29471-95d9-4721-a737-a3dd9f38d94e';
 const { status, stdout, error } = spawnSync(
   creator,
   ['--project', project, '--build', options],

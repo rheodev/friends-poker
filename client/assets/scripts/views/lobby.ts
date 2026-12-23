@@ -96,7 +96,7 @@ function drawHeroCrest(root: Node, y: number, compact: boolean, game: GameType) 
 
   const titleY = compact ? -24 : -42;
   const wingOuter = compact ? 290 : 250;
-  const wingInner = game === 'holdem' ? (compact ? 140 : 155) : compact ? 115 : 125;
+  const wingInner = compact ? 140 : 155;
   const g = node(crest, 0, titleY).addComponent(Graphics);
   g.strokeColor = color(THEME.gold, 150);
   g.lineWidth = 2;
@@ -110,8 +110,8 @@ function drawHeroCrest(root: Node, y: number, compact: boolean, game: GameType) 
   g.circle(wingInner, 0, 4);
   g.fill();
 
-  const title = game === 'holdem' ? '德州扑克' : '炸金花';
-  const subtitle = game === 'holdem' ? '好友私房 · 无限注德州' : '好友私房 · 三张牌对决';
+  const title = '好友牌局';
+  const subtitle = game === 'holdem' ? '德州扑克 · 无限注' : '炸金花 · 三张牌对决';
   const titleSize = compact ? 46 : 56;
   label(crest, title, 0, titleY - 3, titleSize, '#04120d', { bold: true });
   label(crest, title, 0, titleY, titleSize, THEME.goldBright, { bold: true });
