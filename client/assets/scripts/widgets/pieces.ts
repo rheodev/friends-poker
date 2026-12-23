@@ -47,6 +47,8 @@ export function decodeBoard(codes: readonly number[]): Card[] {
   return codes.map(decodeCard);
 }
 
+export const decodeCards = decodeBoard;
+
 export function holdemRankInfo(cards: readonly Card[]): { text: string; tier: HandTier } {
   if (cards.length < 5) return { text: '', tier: 'low' };
   const { category, ranks } = evaluateHoldem(cards);
@@ -85,17 +87,17 @@ export function drawParlourBackdrop(parent: Node) {
   g.rect(-fullW / 2, -fullH / 2, fullW, fullH);
   g.fill();
 
-  // Layered ambient jade radial glow
+  // Smooth radial jade glow (soft multi-step falloff avoids hard concentric rings).
   const scaleX = vp.landscape ? 1.55 : 1;
-  const scaleY = vp.landscape ? 0.62 : 1;
-  const glowY = vp.landscape ? 40 : 120;
-  const rings: [number, number, string, number][] = [
-    [470 * scaleX, 740 * scaleY, THEME.feltEdge, 220],
-    [380 * scaleX, 620 * scaleY, THEME.felt, 195],
-    [280 * scaleX, 440 * scaleY, THEME.feltLight, 95],
-    [180 * scaleX, 260 * scaleY, '#227c5c', 45],
-  ];
-  for (const [rx, ry, hex, alpha] of rings) {
+  const scaleY = vp.landscape ? 0.66 : 1;
+  const glowY = vp.landscape ? 36 : 110;
+  const layers = quality.low ? 3 : 10;
+  for (let i = 0; i < layers; i++) {
+    const t = i / layers;
+    const rx = (560 - t * 380) * scaleX;
+    const ry = (840 - t * 560) * scaleY;
+    const hex = i < layers * 0.4 ? THEME.feltEdge : i < layers * 0.75 ? THEME.felt : THEME.feltLight;
+    const alpha = Math.round((quality.low ? 85 : 34) + t * (quality.low ? 12 : 10));
     g.fillColor = color(hex, alpha);
     g.ellipse(0, glowY, rx, ry);
     g.fill();
@@ -104,14 +106,29 @@ export function drawParlourBackdrop(parent: Node) {
   // Subtle decorative gold double hairline frame inside visible safe area
   const frameW = Math.min(vp.visibleW - 36, vp.landscape ? 1228 : 688);
   const frameH = Math.min(vp.visibleH - 36, vp.landscape ? 668 : 1268);
-  g.strokeColor = color(THEME.goldDim, 55);
+  g.strokeColor = color(THEME.goldDim, 58);
   g.lineWidth = 2;
   g.roundRect(-frameW / 2, -frameH / 2, frameW, frameH, 26);
   g.stroke();
 
-  g.strokeColor = color(THEME.goldDim, 32);
+  g.strokeColor = color(THEME.goldDim, 30);
   g.lineWidth = 1.5;
   g.roundRect(-frameW / 2 + 10, -frameH / 2 + 10, frameW - 20, frameH - 20, 20);
+  g.stroke();
+
+  // Restrained brass L-brackets at the four corners of the inner frame.
+  const cx = frameW / 2 - 18;
+  const cy = frameH / 2 - 18;
+  const arm = 22;
+  g.strokeColor = color(THEME.gold, 115);
+  g.lineWidth = 1.8;
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      g.moveTo(sx * cx, sy * (cy - arm));
+      g.lineTo(sx * cx, sy * cy);
+      g.lineTo(sx * (cx - arm), sy * cy);
+    }
+  }
   g.stroke();
 
   return bg;
@@ -420,6 +437,7 @@ export function card(
   width: number,
   value?: Card,
   angle = 0,
+  options?: { cornerOnly?: boolean },
 ) {
   const height = width * 1.42;
   const radius = Math.max(4, width * 0.095);
@@ -524,6 +542,68 @@ export function card(
     g.stroke();
   }
 
+  if (value.rank === 15 || value.rank === 16) {
+    const isBig = value.rank === 16;
+    const ink = isBig ? THEME.cardRed : '#22262b';
+    const text = isBig ? '大\n王' : '小\n王';
+    const useCorner = width >= 64 || Boolean(options?.cornerOnly);
+    if (useCorner) {
+      const cornerX = width * 0.3;
+      const fontSize = Math.max(11, Math.round(width * 0.2));
+      const topLbl = label(target, text, -cornerX, height * 0.24, fontSize, ink, { bold: true });
+      topLbl.lineHeight = fontSize + 1;
+      if (width >= 64) {
+        const botLbl = label(target, text, cornerX, -height * 0.24, fontSize, ink, { bold: true });
+        botLbl.lineHeight = fontSize + 1;
+        botLbl.node.angle = 180;
+        // Vector crown emblem in the center of Joker card.
+        const cw = width * 0.24;
+        const ch = width * 0.16;
+        g.fillColor = color(isBig ? THEME.gold : '#6b7280');
+        g.strokeColor = color(ink, 200);
+        g.lineWidth = Math.max(1.2, width * 0.015);
+        g.moveTo(-cw, -ch * 0.6);
+        g.lineTo(-cw * 1.05, ch * 0.6);
+        g.lineTo(-cw * 0.45, 0);
+        g.lineTo(0, ch * 0.95);
+        g.lineTo(cw * 0.45, 0);
+        g.lineTo(cw * 1.05, ch * 0.6);
+        g.lineTo(cw, -ch * 0.6);
+        g.close();
+        g.fill();
+        g.stroke();
+        label(target, 'JOKER', 0, -height * 0.24, Math.max(9, Math.round(width * 0.12)), ink, {
+          bold: true,
+        });
+      } else {
+        // Mini vector crown in bottom-right corner for compact cornerOnly joker cards.
+        const ox = width * 0.14;
+        const oy = -height * 0.16;
+        const cw = width * 0.22;
+        const ch = width * 0.15;
+        g.fillColor = color(isBig ? THEME.gold : '#9ca3af');
+        g.strokeColor = color(ink, 210);
+        g.lineWidth = Math.max(1, width * 0.022);
+        g.moveTo(ox - cw, oy - ch * 0.6);
+        g.lineTo(ox - cw * 1.05, oy + ch * 0.6);
+        g.lineTo(ox - cw * 0.45, oy);
+        g.lineTo(ox, oy + ch * 0.95);
+        g.lineTo(ox + cw * 0.45, oy);
+        g.lineTo(ox + cw * 1.05, oy + ch * 0.6);
+        g.lineTo(ox + cw, oy - ch * 0.6);
+        g.close();
+        g.fill();
+        g.stroke();
+      }
+    } else {
+      const fontSize = Math.max(11, Math.round(width * 0.28));
+      const mid = label(target, text, 0, 0, fontSize, ink, { bold: true });
+      mid.lineHeight = fontSize + 2;
+      mid.node.angle = 0;
+    }
+    return target;
+  }
+
   const isRed = value.suit === 1 || value.suit === 3;
   const ink = isRed ? THEME.cardRed : THEME.cardBlack;
   const rankStr = RANKS[value.rank] ?? String(value.rank);
@@ -545,6 +625,12 @@ export function card(
     label(target, rankStr, cornerX, -rankY, fontSize, ink, { bold: true }).node.angle = 180;
     drawSuit(g, value.suit, cornerX, -miniSuitY, -width * 0.18, ink);
     drawSuit(g, value.suit, 0, 0, width * 0.44, ink);
+  } else if (options?.cornerOnly) {
+    const cornerX = width * 0.28;
+    const fontSize = Math.max(12, Math.round(width * (value.rank === 10 ? 0.27 : 0.32)));
+    label(target, rankStr, -cornerX, height * 0.31, fontSize, ink, { bold: true });
+    drawSuit(g, value.suit, -cornerX, height * 0.1, width * 0.22, ink);
+    drawSuit(g, value.suit, width * 0.12, -height * 0.16, width * 0.34, ink);
   } else {
     label(target, rankStr, 0, height * 0.21, Math.round(width * 0.44), ink, { bold: true });
     drawSuit(g, value.suit, 0, -height * 0.2, width * 0.46, ink);

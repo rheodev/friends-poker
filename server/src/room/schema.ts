@@ -16,6 +16,11 @@ export const PlayerSchema = schema(
     stack: t.int32(),
     streetBet: t.int32(),
     acted: t.boolean(),
+    cardCount: t.uint8(),
+    bid: t.int8(),
+    passed: t.boolean(),
+    lastPlayed: t.array('uint8'),
+    trustee: t.boolean(),
   },
   'Player',
 );
@@ -42,21 +47,34 @@ export const RoomState = schema(
     board: t.array('uint8'),
     currentBet: t.int32(),
     minRaise: t.int32(),
+    lastPlay: t.array('uint8'),
+    lastPlaySeat: t.int8(),
+    landlordSeat: t.int8(),
+    bid: t.uint8(),
+    multiplier: t.uint16(),
     players: t.map(PlayerSchema),
   },
   'RoomState',
 );
 
+function syncUint8Array(
+  target: { length: number; [index: number]: number; splice: (start: number, deleteCount: number, ...items: number[]) => unknown },
+  source: number[],
+) {
+  if (
+    target.length !== source.length ||
+    source.some((code, i) => target[i] !== code)
+  ) {
+    target.splice(0, target.length, ...source);
+  }
+}
+
 /** Copies the whitelisted public fields; the schema has no place for cards. */
 export function syncState(target: InstanceType<typeof RoomState>, source: PublicState) {
-  const { players, board, ...fields } = source;
+  const { players, board, lastPlay, ...fields } = source;
   Object.assign(target, fields);
-  if (
-    target.board.length !== board.length ||
-    board.some((code, i) => target.board[i] !== code)
-  ) {
-    target.board.splice(0, target.board.length, ...board);
-  }
+  syncUint8Array(target.board, board);
+  syncUint8Array(target.lastPlay, lastPlay);
   const seats = new Set(players.map((p) => String(p.seat)));
   for (const key of [...target.players.keys()]) {
     if (!seats.has(key)) target.players.delete(key);
@@ -68,6 +86,8 @@ export function syncState(target: InstanceType<typeof RoomState>, source: Public
       entry = new PlayerSchema();
       target.players.set(key, entry);
     }
-    Object.assign(entry, player);
+    const { lastPlayed, ...playerFields } = player;
+    Object.assign(entry, playerFields);
+    syncUint8Array(entry.lastPlayed, lastPlayed);
   }
 }

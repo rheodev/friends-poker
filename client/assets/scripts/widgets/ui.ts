@@ -374,7 +374,8 @@ export type IconKind =
   | 'book'
   | 'check'
   | 'dice'
-  | 'list';
+  | 'list'
+  | 'edit';
 
 export function drawIcon(parent: Node, kind: IconKind, x: number, y: number, size: number, stroke = THEME.text) {
   const holder = node(parent, x, y, size, size);
@@ -514,6 +515,25 @@ export function drawIcon(parent: Node, kind: IconKind, x: number, y: number, siz
       }
       break;
     }
+    case 'edit': {
+      g.moveTo(-r * 0.72, -r * 0.56);
+      g.lineTo(r * 0.38, r * 0.54);
+      g.lineTo(r * 0.76, r * 0.16);
+      g.lineTo(-r * 0.34, -r * 0.94);
+      g.close();
+      g.stroke();
+      g.moveTo(-r * 0.72, -r * 0.56);
+      g.lineTo(-r * 0.88, -r * 0.98);
+      g.lineTo(-r * 0.34, -r * 0.94);
+      g.stroke();
+      g.moveTo(r * 0.16, r * 0.32);
+      g.lineTo(r * 0.54, -r * 0.06);
+      g.stroke();
+      g.moveTo(-r * 0.88, -r * 1.02);
+      g.lineTo(r * 0.85, -r * 1.02);
+      g.stroke();
+      break;
+    }
   }
   return holder;
 }
@@ -576,6 +596,14 @@ export function button(parent: Node, options: ButtonOptions) {
   const target = enabled ? node(hit, 0, 0, width, height, 'face') : hit;
   const g = target.addComponent(Graphics);
 
+  // Soft ambient crimson-gold halo under enabled primary CTAs.
+  if (enabled && fill === THEME.primary) {
+    g.strokeColor = color(THEME.coral, 42);
+    g.lineWidth = 6;
+    g.roundRect(-width / 2 - 1, -height / 2 - 2, width + 2, height + 2, radius + 1);
+    g.stroke();
+  }
+
   // Soft drop shadow
   g.fillColor = color('#000000', enabled ? 95 : 45);
   g.roundRect(-width / 2, -height / 2 - 5, width, height, radius);
@@ -604,7 +632,7 @@ export function button(parent: Node, options: ButtonOptions) {
 
   // Rim border
   g.lineWidth = fill === THEME.primary && enabled ? 2.2 : 1.5;
-  g.strokeColor = color(border, enabled ? (fill === THEME.primary ? 210 : 140) : 90);
+  g.strokeColor = color(border, enabled ? (fill === THEME.primary ? 235 : 140) : 90);
   g.roundRect(-width / 2, faceY, width, faceH, radius);
   g.stroke();
 
@@ -631,8 +659,8 @@ export function button(parent: Node, options: ButtonOptions) {
     const kw = Math.max(20, hotkey.length * 8 + 10);
     const cap = rect(
       target,
-      width / 2 - kw / 2 - 5,
-      height / 2 - 12,
+      width / 2 - kw / 2 - (radius >= 16 ? 12 : 6),
+      height / 2 - (height >= 56 ? 15 : 12),
       kw,
       16,
       '#000000',

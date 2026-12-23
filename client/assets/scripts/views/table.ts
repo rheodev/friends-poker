@@ -39,6 +39,9 @@ const ERRORS: Partial<Record<ErrorCode, string>> = {
   INVALID_LEVEL: '不能加到这一档',
   INVALID_AMOUNT: '下注金额无效',
   INVALID_TARGET: '不能和他比牌',
+  INVALID_PLAY: '出牌不符合规则',
+  MUST_PLAY: '有牌必出，不能跳过',
+  INVALID_BID: '叫分无效',
   COMPARE_TOO_EARLY: '第 2 轮起才能比牌',
   RATE_LIMITED: '操作太快了',
 };
@@ -379,7 +382,7 @@ export class TableView {
       const host = me.seat === hostSeat;
       if (host) {
         const others = this.players().filter((p) => p.online && p.seat !== me.seat);
-        if (others.length > 0 && others.every((p) => p.ready)) {
+        if (others.length >= this.minPlayers() - 1 && others.every((p) => p.ready)) {
           sfx.unlock();
           sfx.play('tap');
           this.submit('start');
@@ -574,6 +577,28 @@ export class TableView {
   protected cardsPerPlayer(): number {
     return 3;
   }
+
+  protected minPlayers(): number {
+    return 2;
+  }
+
+  protected maxSeats(): number {
+    return MAX_SEATS;
+  }
+
+  protected showPot(): boolean {
+    return true;
+  }
+
+  protected showDealerPuck(): boolean {
+    return true;
+  }
+
+  protected isTurnPhase(): boolean {
+    return this.state?.phase === 'BETTING';
+  }
+
+  protected drawExtraSeatMarks(_layer: Node, _player: any, _r: number, _wide: boolean) {}
 
   protected opponentSlots(count: number, wide: boolean): SeatSlot[] {
     return (wide ? LANDSCAPE_OPPONENTS : PORTRAIT_OPPONENTS)[count];
@@ -851,8 +876,8 @@ export class TableView {
     this.part(this.center, 'notice', notice, (layer) => {
       if (waiting) this.drawNotice(layer, players.length, ready);
     });
-    this.potNode = this.part(this.center, 'pot', waiting ? null : pot, (layer) => {
-      if (!waiting) this.drawPot(layer);
+    this.potNode = this.part(this.center, 'pot', waiting || !this.showPot() ? null : pot, (layer) => {
+      if (!waiting && this.showPot()) this.drawPot(layer);
     });
     this.potNode.setPosition(potX, potY + 6);
     this.renderCenterExtra(waiting, potX, potY, this.isWide());
@@ -862,6 +887,8 @@ export class TableView {
     const wide = this.isWide();
     const [potX, potY] = this.potPos();
     const { handNo, code } = this.state;
+    const minP = this.minPlayers();
+    const maxP = this.maxSeats();
     if (handNo > 0) {
       const box = panel(layer, potX, potY, wide ? 400 : 440, wide ? 110 : 128, {
         fill: THEME.panel,
@@ -870,7 +897,7 @@ export class TableView {
         border: THEME.goldDim,
       });
       label(box, '对局暂停', 0, 20, wide ? 26 : 32, THEME.goldBright, { bold: true });
-      label(box, '在线人数不足 2 人，等待玩家回到牌桌', 0, -22, wide ? 19 : 22, THEME.muted, {
+      label(box, `在线人数不足 ${minP} 人，等待玩家回到牌桌`, 0, -22, wide ? 19 : 22, THEME.muted, {
         maxWidth: wide ? 360 : 400,
       });
       return;
@@ -884,9 +911,14 @@ export class TableView {
       borderAlpha: 165,
     });
     label(box, `房号  ${code}`, 0, wide ? 36 : 40, wide ? 27 : 30, THEME.goldBright, { bold: true });
-    label(box, `每筹码 ${this.state.baseStake || 1} 分  ·  行动 ${this.state.turnSeconds || 20} 秒`, 0, wide ? -88 : -99, wide ? 19 : 22, THEME.text);
-    if (online < 2) {
-      label(box, '等待好友加入（2–6 人开局）', 0, -4, wide ? 19 : 21, THEME.text, { maxWidth: 340 });
+    if (this.showPot()) {
+      label(box, `每筹码 ${this.state.baseStake || 1} 分  ·  行动 ${this.state.turnSeconds || 20} 秒`, 0, wide ? -88 : -99, wide ? 19 : 22, THEME.text);
+    } else {
+      label(box, `底分 ${this.state.baseStake || 1} 分  ·  行动 ${this.state.turnSeconds || 20} 秒`, 0, wide ? -88 : -99, wide ? 19 : 22, THEME.text);
+    }
+    const rangeText = minP === maxP ? `${minP} 人开局` : `${minP}–${maxP} 人开局`;
+    if (online < minP) {
+      label(box, `等待好友加入（${rangeText}）`, 0, -4, wide ? 19 : 21, THEME.text, { maxWidth: 340 });
       label(box, '点击「邀请」分享二维码或链接', 0, wide ? -36 : -40, wide ? 17 : 19, THEME.muted, {
         maxWidth: 340,
       });
@@ -990,7 +1022,7 @@ export class TableView {
       node(this.seats, 0, 0, 150, 150, name);
     seat.setPosition(x, y);
     const dim = player.status !== 'active' && player.status !== 'allin' || !player.online;
-    const isTurn = phase === 'BETTING' && turnSeat === n;
+    const isTurn = this.isTurnPhase() && turnSeat === n;
     const isWinner = Boolean(this.settle?.winners.includes(n));
     const isCompareTarget = this.menu === 'compare' && this.targets().includes(n);
     const r = wide ? (isMe ? 36 : 37) : isMe ? 42 : 44;
@@ -1016,10 +1048,10 @@ export class TableView {
     });
 
     const status = this.seatStatusBadge(player, wide);
-    const isDealer = phase !== 'WAITING' && dealerSeat === n;
+    const isDealer = this.showDealerPuck() && phase !== 'WAITING' && dealerSeat === n;
     const isHost = hostSeat === n;
     const ready = phase === 'WAITING' && player.ready;
-    part('marks', [status, isDealer, isHost, ready], (layer) => {
+    part('marks', [status, isDealer, isHost, ready, this.state.landlordSeat, player.bid, phase], (layer) => {
       if (status) badge(layer, status.text, 0, status.y ?? 0, status);
       if (isDealer) {
         const puck = circle(layer, -r + 2, r - 5, wide ? 14 : 17, THEME.primary, 255, THEME.goldBright, 2);
@@ -1039,6 +1071,7 @@ export class TableView {
           height: wide ? 24 : 28,
         });
       }
+      this.drawExtraSeatMarks(layer, player, r, wide);
     });
 
     const score = this.seatScoreText(player, isMe);
@@ -1569,7 +1602,7 @@ export class TableView {
     });
 
     // Bottom Control Dock surface
-    const myTurn = phase === 'BETTING' && turnSeat === me.seat;
+    const myTurn = this.isTurnPhase() && turnSeat === me.seat;
     const dockW = wide ? 860 : 734;
     this.part(this.bar, 'dock', myTurn, (layer) => {
       panel(layer, 0, 0, dockW, wide ? 92 : 154, {
@@ -1620,7 +1653,7 @@ export class TableView {
   private waitingBar(me: any, wide: boolean): { status: DockStatus; buttons: ButtonOptions[] } {
     const host = me.seat === this.state.hostSeat;
     const others = this.players().filter((p) => p.online && p.seat !== me.seat);
-    const canStart = others.length > 0 && others.every((p) => p.ready);
+    const canStart = others.length >= this.minPlayers() - 1 && others.every((p) => p.ready);
     const text = host
       ? canStart
         ? '所有玩家已准备，随时开始'
@@ -2330,6 +2363,10 @@ export class TableView {
     }
   }
 
+  protected isSameTurnPhase(phase: string): boolean {
+    return phase === 'BETTING';
+  }
+
   private animate(previous: any, state: any) {
     const wide = this.isWide();
     const pot = this.potPos();
@@ -2337,13 +2374,14 @@ export class TableView {
     const mine = this.me()?.seat;
     const before = (seat: number) => previous.players[String(seat)];
 
-    if (state.phase === 'BETTING' && state.turnSeat === mine &&
-        (previous.phase !== 'BETTING' || previous.turnSeq !== state.turnSeq)) {
+    if (this.isTurnPhase() && state.turnSeat === mine &&
+        (!this.isSameTurnPhase(previous.phase) || previous.turnSeq !== state.turnSeq)) {
       sfx.play('turn');
     }
     if (document.hidden) return;
 
     if (state.handNo > previous.handNo) {
+      if (!this.showPot()) return;
       const active = this.players().filter((p) => p.status !== 'spectating');
       const perPlayer = this.cardsPerPlayer();
       let order = 0;

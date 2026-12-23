@@ -14,7 +14,14 @@ export type SfxName =
   | 'win'
   | 'turn'
   | 'fold'
-  | 'tick';
+  | 'tick'
+  | 'play'
+  | 'pass'
+  | 'bid'
+  | 'bomb'
+  | 'rocket'
+  | 'plane'
+  | 'alert';
 
 class Sound {
   private context: AudioContext | null = null;
@@ -144,6 +151,33 @@ class Sound {
         break;
       case 'tick':
         this.tone(ctx, now, 980, 820, 0.03, 0.06, 'sine');
+        break;
+      case 'play':
+        this.noise(ctx, now, 0.045, 2400, 0.14);
+        this.tone(ctx, now, 520, 320, 0.05, 0.08, 'triangle');
+        break;
+      case 'pass':
+        this.tone(ctx, now, 340, 240, 0.075, 0.07, 'sine');
+        break;
+      case 'bid':
+        this.tone(ctx, now, 660, 880, 0.08, 0.1, 'triangle');
+        break;
+      case 'bomb':
+        this.tone(ctx, now, 160, 42, 0.34, 0.24, 'sawtooth');
+        this.noise(ctx, now, 0.24, 900, 0.22);
+        break;
+      case 'rocket':
+        this.tone(ctx, now, 280, 1400, 0.22, 0.16, 'sawtooth');
+        this.noise(ctx, now + 0.16, 0.28, 1200, 0.24);
+        this.tone(ctx, now + 0.16, 190, 48, 0.32, 0.24, 'triangle');
+        break;
+      case 'plane':
+        this.tone(ctx, now, 240, 680, 0.26, 0.14, 'sawtooth');
+        this.noise(ctx, now, 0.26, 1800, 0.12);
+        break;
+      case 'alert':
+        this.tone(ctx, now, 1040, 1040, 0.08, 0.11, 'square');
+        this.tone(ctx, now + 0.12, 1320, 1320, 0.1, 0.11, 'square');
         break;
     }
   }

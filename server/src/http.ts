@@ -20,7 +20,7 @@ const guestBody = z.object({
 });
 const hands = z.union([z.literal(5), z.literal(10), z.literal(20)]);
 const roomBody = z.object({
-  game: z.enum(['zjh', 'holdem']).default('zjh'),
+  game: z.enum(['zjh', 'holdem', 'ddz', 'pdk']).default('zjh'),
   totalHands: hands.optional(),
   hands: hands.optional(), // Legacy clients
   baseStake: z.union([z.literal(1), z.literal(2), z.literal(5)]).default(1),
@@ -98,7 +98,7 @@ export function registerRoutes(
       totalHands: body.data.totalHands ?? body.data.hands!,
       baseStake: body.data.baseStake,
       turnSeconds: body.data.turnSeconds,
-      rule235: body.data.game === 'holdem' ? false : body.data.rule235,
+      rule235: body.data.game === 'zjh' ? body.data.rule235 : false,
     };
     const create = async () => {
       const { roomId } = await matchMaker.createRoom('game', { host, ...config });

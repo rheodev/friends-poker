@@ -27,6 +27,12 @@ export interface Timings {
   street?: number;
   /** Pause between community streets during all-in runout (Hold'em). */
   runout?: number;
+  /** Delay between automatic actions while a climbing-game player is in trustee mode. */
+  trustee?: number;
+  /** Pause after revealing the 3 kitty cards in Dou Dizhu. */
+  kittyReveal?: number;
+  /** Pause before redealing after all three players pass bidding in Dou Dizhu. */
+  redeal?: number;
 }
 
 export const DEFAULT_TIMINGS: Timings = {
@@ -39,6 +45,9 @@ export const DEFAULT_TIMINGS: Timings = {
   emojiCooldown: 2_000,
   street: 1_000,
   runout: 1_800,
+  trustee: 1_500,
+  kittyReveal: 1_200,
+  redeal: 1_200,
 };
 
 export interface Clock {
@@ -98,6 +107,11 @@ export interface GamePublicFields {
   board: number[];
   currentBet: number;
   minRaise: number;
+  lastPlay?: number[];
+  lastPlaySeat?: number;
+  landlordSeat?: number;
+  bid?: number;
+  multiplier?: number;
 }
 
 export interface PlayerPublicFields {
@@ -107,6 +121,11 @@ export interface PlayerPublicFields {
   stack: number;
   streetBet: number;
   acted: boolean;
+  cardCount?: number;
+  bid?: number;
+  passed?: boolean;
+  lastPlayed?: number[];
+  trustee?: boolean;
 }
 
 export abstract class BaseTable<TPlayCommand extends { type: string }> {
@@ -143,7 +162,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
     let member = this.find(player.playerId);
     if (!member) {
       if (this.phase === 'ENDED') throw new GameError('ROOM_NOT_FOUND');
-      const seat = [...Array(MAX_SEATS).keys()].find((s) => !this.members.has(s));
+      const seat = [...Array(this.maxSeats()).keys()].find((s) => !this.members.has(s));
       if (seat === undefined) throw new GameError('ROOM_FULL');
       member = this.seatMember(player, seat);
       this.onSeatCreated(member);
@@ -229,7 +248,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
         this.requireHost(member);
         if (this.phase !== 'WAITING' || this.handNo > 0) throw new GameError('INVALID_ACTION');
         const online = this.online();
-        if (online.length < 2 || online.some((m) => m !== member && !m.ready)) {
+        if (online.length < this.minPlayers() || online.some((m) => m !== member && !m.ready)) {
           throw new GameError('NOT_READY');
         }
         this.startHand();
@@ -271,6 +290,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
 
   publicState(): PublicState {
     const game = this.gamePublicFields();
+    const turning = this.isTurnPhase();
     return {
       code: this.options.code,
       game: game.game,
@@ -282,9 +302,9 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
       turnSeconds: this.turnMs / 1000,
       rule235: game.rule235,
       dealerSeat: this.dealerSeat,
-      turnSeat: this.phase === 'BETTING' ? game.turnSeat : -1,
+      turnSeat: turning ? game.turnSeat : -1,
       turnSeq: this.turnSeq,
-      deadline: this.phase === 'BETTING' || this.phase === 'SETTLING' ? this.deadline : 0,
+      deadline: turning || this.phase === 'SETTLING' ? this.deadline : 0,
       serverTime: this.options.clock.now(),
       round: game.round,
       level: game.level,
@@ -292,16 +312,34 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
       board: game.board,
       currentBet: game.currentBet,
       minRaise: game.minRaise,
-      players: [...this.members.values()].map((m) => ({
-        playerId: m.playerId,
-        seat: m.seat,
-        nickname: m.nickname,
-        avatar: m.avatar,
-        online: m.online,
-        ready: m.ready,
-        score: m.score,
-        ...this.playerPublicFields(m),
-      })),
+      lastPlay: game.lastPlay ?? [],
+      lastPlaySeat: game.lastPlaySeat ?? -1,
+      landlordSeat: game.landlordSeat ?? -1,
+      bid: game.bid ?? 0,
+      multiplier: game.multiplier ?? 0,
+      players: [...this.members.values()].map((m) => {
+        const extra = this.playerPublicFields(m);
+        return {
+          playerId: m.playerId,
+          seat: m.seat,
+          nickname: m.nickname,
+          avatar: m.avatar,
+          online: m.online,
+          ready: m.ready,
+          score: m.score,
+          looked: extra.looked,
+          status: extra.status,
+          bet: extra.bet,
+          stack: extra.stack,
+          streetBet: extra.streetBet,
+          acted: extra.acted,
+          cardCount: extra.cardCount ?? 0,
+          bid: extra.bid ?? -1,
+          passed: extra.passed ?? false,
+          lastPlayed: extra.lastPlayed ?? [],
+          trustee: extra.trustee ?? false,
+        };
+      }),
     };
   }
 
@@ -314,6 +352,10 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
     this.options.io.ended();
     this.options.io.close();
   }
+
+  protected minPlayers(): number { return 2; }
+  protected maxSeats(): number { return MAX_SEATS; }
+  protected isTurnPhase(): boolean { return this.phase === 'BETTING'; }
 
   protected onSeatCreated(_member: Member): void {}
   protected onSettled(_message: SettleMessage, _savedOk: boolean): void {}
@@ -402,7 +444,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
     this.clearHand();
     this.settleMessage = null;
     const seats = this.online().map((m) => m.seat);
-    if (seats.length < 2) {
+    if (seats.length < this.minPlayers()) {
       this.phase = 'WAITING';
       this.options.io.changed();
       return;

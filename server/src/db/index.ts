@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { randomInt, randomUUID } from 'node:crypto';
-import type { Card, GameType } from '@fgf/core';
+import { isGameType, type Card, type GameType } from '@fgf/core';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS player (
@@ -126,8 +126,8 @@ export function openDatabase(path: string) {
         .prepare('SELECT id, config FROM room WHERE code = ? AND ended_at IS NULL')
         .get(code) as { id: string; config: string } | undefined;
       if (!row) return undefined;
-      const parsed = JSON.parse(row.config) as { game?: GameType };
-      return { roomId: row.id, game: parsed.game === 'holdem' ? 'holdem' : 'zjh' };
+      const parsed = JSON.parse(row.config) as { game?: unknown };
+      return { roomId: row.id, game: isGameType(parsed.game) ? parsed.game : 'zjh' };
     },
     endRoom(id: string) {
       db.prepare('UPDATE room SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(

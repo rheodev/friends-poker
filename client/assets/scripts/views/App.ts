@@ -14,9 +14,11 @@ import type { GameType, RankEntry } from '../shared/protocol';
 import { getViewport, resetCursor, syncViewport } from '../widgets/layout';
 import { sampleFrame } from '../widgets/quality';
 import { color, label, node, panel, setOpacity, THEME } from '../widgets/ui';
+import { DdzView } from './ddz';
 import { renderFinal } from './final';
 import { HoldemView } from './holdem';
-import { initialForm, renderLobby, type LobbyForm } from './lobby';
+import { closeLobbyProfile, initialForm, renderLobby, type LobbyForm } from './lobby';
+import { PdkView } from './pdk';
 import { TableView } from './table';
 
 const { ccclass } = _decorator;
@@ -80,8 +82,17 @@ export class App extends Component {
       if (event.key === 'Escape' || (event.key === 'Enter' && this.mode === 'table' && !event.isComposing)) {
         event.preventDefault();
         (event.target as HTMLElement).blur();
+        if (event.key === 'Escape' && this.mode === 'lobby' && closeLobbyProfile(this.form)) {
+          this.drawLobby();
+        }
       }
-      if (event.key === 'Enter' && this.mode === 'lobby') {
+      if (event.key === 'Enter' && this.mode === 'lobby' && !event.isComposing) {
+        if (closeLobbyProfile(this.form)) {
+          event.preventDefault();
+          (event.target as HTMLElement).blur();
+          this.drawLobby();
+          return;
+        }
         void this.enter(!/^\d{6}$/.test(this.form.code));
       }
       return;
@@ -96,10 +107,21 @@ export class App extends Component {
       return;
     }
 
-    if (this.mode === 'lobby' && event.key === 'Enter') {
-      event.preventDefault();
-      void this.enter(!/^\d{6}$/.test(this.form.code));
-      return;
+    if (this.mode === 'lobby') {
+      if (event.key === 'Escape' && closeLobbyProfile(this.form)) {
+        event.preventDefault();
+        this.drawLobby();
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (closeLobbyProfile(this.form)) {
+          this.drawLobby();
+          return;
+        }
+        void this.enter(!/^\d{6}$/.test(this.form.code));
+        return;
+      }
     }
 
     if (this.mode === 'final' && (event.key === 'Enter' || event.key === 'Escape')) {
@@ -240,6 +262,7 @@ export class App extends Component {
 
   private async enter(create: boolean) {
     if (this.busy) return;
+    this.form.profileOpen = false;
     const nickname = this.form.nickname.trim();
     if (!nickname) return this.showLobby('请输入昵称');
     if (!create && !/^\d{6}$/.test(this.form.code)) return this.showLobby('请输入 6 位房号');
@@ -272,7 +295,14 @@ export class App extends Component {
     this.clear();
     this.mode = 'table';
     this.lastRanking = [];
-    const TableCtor = game === 'holdem' ? HoldemView : TableView;
+    const TableCtor =
+      game === 'holdem'
+        ? HoldemView
+        : game === 'ddz'
+          ? DdzView
+          : game === 'pdk'
+            ? PdkView
+            : TableView;
     this.table = new TableCtor(this.screen, {
       playerId: profile.playerId,
       send: (type, payload) => this.link?.send(type, payload),

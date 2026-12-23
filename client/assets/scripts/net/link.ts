@@ -8,7 +8,7 @@ const PONG_TIMEOUT = 3000;
 /** After returning to the page the socket is often dead already, so find out sooner. */
 const RESUME_TIMEOUT = 2000;
 const MESSAGES = [
-  'hand', 'reveal', 'compareResult', 'compared', 'settle', 'finalResult',
+  'hand', 'reveal', 'redeal', 'compareResult', 'compared', 'settle', 'finalResult',
   'emoji', 'chat', 'gift', 'rematch', 'kicked', 'error',
 ];
 

@@ -1,5 +1,16 @@
 import { Client, type Room } from '@colyseus/sdk';
-import { HOLDEM, holdemOptions } from '@fgf/core';
+import {
+  analyzeDdzPlay,
+  analyzePdkPlay,
+  decodeCard,
+  encodeCard,
+  findDdzBeatingPlays,
+  findPdkBeatingPlays,
+  HOLDEM,
+  holdemOptions,
+  nextSeat,
+  SPADE_3,
+} from '@fgf/core';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +27,7 @@ beforeAll(async () => {
     port,
     databasePath: join(dir, 'game.db'),
     publicOrigin: 'https://game.example',
-    timings: { deal: 1, compare: 20, settle: 20, street: 10, runout: 10 },
+    timings: { deal: 1, compare: 20, settle: 20, street: 10, runout: 10, redeal: 10, kittyReveal: 10 },
     limits: { guests: 8, lookups: 4 },
     maxMessagesPerSecond: 1000,
   });
@@ -338,4 +349,103 @@ describe('over the network', () => {
       JOIN hand_score ON hand.id = hand_id WHERE room_id = ? GROUP BY hand_no ORDER BY hand_no`).all(id))
       .toEqual([{ hand_no: 1, points: 10 }, { hand_no: 2, points: 10 }]);
   });
+
+  it('plays 5 ddz hands with 3 clients over the network including reconnect', async () => {
+    const created = await api('/api/rooms', { game: 'ddz', totalHands: 5, baseStake: 1 }, tokens[0]);
+    const id = created.body.roomId;
+    const seats = await Promise.all([0, 1, 2].map((i) => connect(tokens[i], id)));
+    const state = () => view(seats[0].room);
+    await until(() => Object.keys(state().players ?? {}).length === 3);
+    expect(state().game).toBe('ddz');
+    seats[1].room.send('ready', { value: true });
+    seats[2].room.send('ready', { value: true });
+    await until(() => state().players?.[1]?.ready && state().players?.[2]?.ready);
+    seats[0].room.send('start', {});
+
+    let reconnected = false;
+    while (state().phase !== 'ENDED') {
+      const s = state();
+      expect(JSON.stringify(s)).not.toMatch(/"(cards|suit|rank|hands|runout)"/);
+      if (s.phase === 'BIDDING') {
+        const actor = seats[s.turnSeat];
+        const score = s.bid < 3 ? s.bid + 1 : 0;
+        const seq = s.turnSeq;
+        actor.room.send('bid', { turnSeq: seq, score });
+        await until(() => state().turnSeq !== seq || state().phase !== 'BIDDING');
+      } else if (s.phase === 'PLAYING') {
+        if (!reconnected && s.handNo === 2) {
+          reconnected = true;
+          const seatIdx = s.turnSeat;
+          const oldHand = seats[seatIdx].inbox.findLast((m) => m.type === 'hand')!.payload.cards;
+          const fresh = await connect(tokens[seatIdx], id);
+          await until(() => fresh.inbox.some((m) => m.type === 'hand'));
+          expect(fresh.inbox.findLast((m) => m.type === 'hand')!.payload.cards).toEqual(oldHand);
+          seats[seatIdx] = fresh;
+          continue;
+        }
+        const actor = seats[s.turnSeat];
+        const myCards = actor.inbox.findLast((m) => m.type === 'hand')!.payload.cards;
+        const isLead = s.lastPlaySeat === -1 || s.lastPlaySeat === s.turnSeat;
+        const target = isLead ? null : analyzeDdzPlay(s.lastPlay.map(decodeCard));
+        const hints = findDdzBeatingPlays(myCards, target);
+        const seq = s.turnSeq;
+        if (hints.length === 0) actor.room.send('pass', { turnSeq: seq });
+        else actor.room.send('play', { turnSeq: seq, cards: hints[0].map(encodeCard) });
+        await until(() => state().turnSeq !== seq || state().phase !== 'PLAYING');
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+    expect(reconnected).toBe(true);
+    const ranking = seats[0].inbox.find((m) => m.type === 'finalResult')!.payload.ranking;
+    expect(ranking.reduce((sum: number, r: any) => sum + r.score, 0)).toBe(0);
+  }, 30_000);
+
+  it('plays 5 pdk hands with 3 clients over the network including reconnect', async () => {
+    const created = await api('/api/rooms', { game: 'pdk', totalHands: 5, baseStake: 1 }, tokens[0]);
+    const id = created.body.roomId;
+    const seats = await Promise.all([0, 1, 2].map((i) => connect(tokens[i], id)));
+    const state = () => view(seats[0].room);
+    await until(() => Object.keys(state().players ?? {}).length === 3);
+    expect(state().game).toBe('pdk');
+    seats[1].room.send('ready', { value: true });
+    seats[2].room.send('ready', { value: true });
+    await until(() => state().players?.[1]?.ready && state().players?.[2]?.ready);
+    seats[0].room.send('start', {});
+
+    let reconnected = false;
+    while (state().phase !== 'ENDED') {
+      const s = state();
+      expect(JSON.stringify(s)).not.toMatch(/"(cards|suit|rank|hands|runout)"/);
+      if (s.phase === 'PLAYING') {
+        if (!reconnected && s.handNo === 2) {
+          reconnected = true;
+          const seatIdx = s.turnSeat;
+          const oldHand = seats[seatIdx].inbox.findLast((m) => m.type === 'hand')!.payload.cards;
+          const fresh = await connect(tokens[seatIdx], id);
+          await until(() => fresh.inbox.some((m) => m.type === 'hand'));
+          expect(fresh.inbox.findLast((m) => m.type === 'hand')!.payload.cards).toEqual(oldHand);
+          seats[seatIdx] = fresh;
+          continue;
+        }
+        const actor = seats[s.turnSeat];
+        const myCards = actor.inbox.findLast((m) => m.type === 'hand')!.payload.cards;
+        const isLead = s.lastPlaySeat === -1 || s.lastPlaySeat === s.turnSeat;
+        const next = nextSeat([0, 1, 2], s.turnSeat);
+        const nextPlayerSingle = s.players[next].cardCount === 1;
+        const mustContain = s.round === 0 ? SPADE_3 : undefined;
+        const target = isLead ? null : analyzePdkPlay(s.lastPlay.map(decodeCard));
+        const hints = findPdkBeatingPlays(myCards, target, { mustContain, nextPlayerSingle });
+        const seq = s.turnSeq;
+        if (hints.length === 0) actor.room.send('pass', { turnSeq: seq });
+        else actor.room.send('play', { turnSeq: seq, cards: hints[0].map(encodeCard) });
+        await until(() => state().turnSeq !== seq || state().phase !== 'PLAYING');
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+    expect(reconnected).toBe(true);
+    const ranking = seats[0].inbox.find((m) => m.type === 'finalResult')!.payload.ranking;
+    expect(ranking.reduce((sum: number, r: any) => sum + r.score, 0)).toBe(0);
+  }, 30_000);
 });

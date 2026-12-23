@@ -1,5 +1,5 @@
 import { sys } from 'cc';
-import type { GameType } from '../shared/protocol';
+import { isGameType, type GameType } from '../shared/protocol';
 
 /** `8123` is the local static server used during development. */
 export const SERVER =
@@ -10,7 +10,8 @@ const PROFILE_KEY = 'fgf.profile';
 const GAME_KEY = 'fgf.game';
 
 export function loadGame(): GameType {
-  return sys.localStorage.getItem(GAME_KEY) === 'holdem' ? 'holdem' : 'zjh';
+  const saved = sys.localStorage.getItem(GAME_KEY);
+  return isGameType(saved) ? saved : 'zjh';
 }
 
 export function saveGame(game: GameType) {
@@ -116,7 +117,7 @@ export async function createRoom({ game, totalHands, baseStake, turnSeconds, rul
 
 export const findRoom = async (code: string): Promise<{ roomId: string; game: GameType }> => {
   const res = await request(`/api/rooms/${encodeURIComponent(code)}`);
-  return { roomId: res.roomId, game: res.game === 'holdem' ? 'holdem' : 'zjh' };
+  return { roomId: res.roomId, game: isGameType(res.game) ? res.game : 'zjh' };
 };
 
 export const roomInUrl = () => new URLSearchParams(location.search).get('room') ?? '';

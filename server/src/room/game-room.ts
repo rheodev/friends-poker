@@ -5,7 +5,9 @@ import { z } from 'zod';
 import { authenticate } from '../auth';
 import type { Db, PlayerRecord } from '../db/index';
 import type { BaseTable, Clock, Timings } from './base-table';
+import { DdzTable } from './ddz-table';
 import { HoldemTable } from './holdem-table';
+import { PdkTable } from './pdk-table';
 import { RoomState, syncState } from './schema';
 import { Table } from './table';
 
@@ -39,6 +41,26 @@ const HOLDEM_COMMANDS: Record<string, z.ZodTypeAny> = {
   call: z.strictObject({ turnSeq }),
   raise: z.strictObject({ turnSeq, amount: z.number().int() }),
   fold: z.strictObject({ turnSeq }),
+};
+const DDZ_COMMANDS: Record<string, z.ZodTypeAny> = {
+  ...COMMON_COMMANDS,
+  bid: z.strictObject({
+    turnSeq,
+    score: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
+  }),
+  play: z.strictObject({
+    turnSeq,
+    cards: z.array(z.number().int().min(0).max(53)).min(1).max(20),
+  }),
+  pass: z.strictObject({ turnSeq }),
+};
+const PDK_COMMANDS: Record<string, z.ZodTypeAny> = {
+  ...COMMON_COMMANDS,
+  play: z.strictObject({
+    turnSeq,
+    cards: z.array(z.number().int().min(0).max(51)).min(1).max(16),
+  }),
+  pass: z.strictObject({ turnSeq }),
 };
 
 const clock: Clock = {
@@ -83,7 +105,7 @@ export function createGameRoom(deps: RoomDeps) {
     }
 
     onCreate({ host, game = 'zjh', totalHands, baseStake, turnSeconds, rule235 }: CreateOptions) {
-      const normalized235 = game === 'holdem' ? false : rule235;
+      const normalized235 = game === 'zjh' ? rule235 : false;
       this.code = deps.db.createRoom(this.roomId, host.id, {
         game,
         totalHands,
@@ -114,10 +136,21 @@ export function createGameRoom(deps: RoomDeps) {
       this.table =
         game === 'holdem'
           ? new HoldemTable(baseOptions)
-          : new Table({ ...baseOptions, rule235: normalized235 });
+          : game === 'ddz'
+            ? new DdzTable(baseOptions)
+            : game === 'pdk'
+              ? new PdkTable(baseOptions)
+              : new Table({ ...baseOptions, rule235: normalized235 });
       syncState(this.state, this.table.publicState());
 
-      const commands = game === 'holdem' ? HOLDEM_COMMANDS : ZJH_COMMANDS;
+      const commands =
+        game === 'holdem'
+          ? HOLDEM_COMMANDS
+          : game === 'ddz'
+            ? DDZ_COMMANDS
+            : game === 'pdk'
+              ? PDK_COMMANDS
+              : ZJH_COMMANDS;
       for (const [type, shape] of Object.entries(commands)) {
         this.onMessage(type, (client, payload) => {
           if (this.clientOf(client.auth.id) !== client) return;
