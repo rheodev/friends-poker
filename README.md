@@ -35,7 +35,7 @@
 
 四种玩法建房均可选 **5 / 10 / 20 / 30 局**（大厅默认 10）、**底分 1 / 2 / 5 / 10**（默认 1）、**行动限时 10 / 20 / 30 秒**（默认 20）。跑得快没有额外的规则选项。
 
-更多规则细节见 [PLAN.md](PLAN.md)、[PLAN-HOLDEM.md](PLAN-HOLDEM.md) 与 [PLAN-DDZ-PDK.md](PLAN-DDZ-PDK.md)；房间规则升级见 [PLAN-UPGRADE.md](PLAN-UPGRADE.md)。
+更多规则细节见 [PLAN.md](docs/PLAN.md)、[PLAN-HOLDEM.md](docs/PLAN-HOLDEM.md) 与 [PLAN-DDZ-PDK.md](docs/PLAN-DDZ-PDK.md)；房间规则升级见 [PLAN-UPGRADE.md](docs/PLAN-UPGRADE.md)。
 
 ## 技术栈
 
@@ -57,10 +57,11 @@ friends-poker/
 │   ├── sync-shared.mjs  # 同步 packages/core 与 Colyseus SDK 到 Cocos 工程
 │   └── build-client.mjs # 调用 Cocos Creator 命令行构建 web-mobile 并注入预加载
 ├── deploy/              # Docker Compose、Caddyfile、备份脚本与部署说明
-├── PLAN.md              # 总体方案与炸金花规则
-├── PLAN-HOLDEM.md       # 德州扑克实施方案
-├── PLAN-DDZ-PDK.md      # 斗地主 & 跑得快实施方案
-└── PLAN-UPGRADE.md      # 房间选项与玩法升级方案
+└── docs/
+    ├── PLAN.md          # 总体方案与炸金花规则
+    ├── PLAN-HOLDEM.md   # 德州扑克实施方案
+    ├── PLAN-DDZ-PDK.md  # 斗地主 & 跑得快实施方案
+    └── PLAN-UPGRADE.md  # 房间选项与玩法升级方案
 ```
 
 ## 快速开始
