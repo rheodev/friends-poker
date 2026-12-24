@@ -4,6 +4,7 @@ import { evaluateHoldem, HOLDEM_CATEGORY } from '../shared/holdem-evaluate';
 import { decodeCard, type Card, type HandCards } from '../shared/protocol';
 import { getViewport } from './layout';
 import { quality } from './quality';
+import type { SfxName } from './sound';
 import { color, label, node, reducedMotion, setOpacity, THEME } from './ui';
 
 const RANKS: Record<number, string> = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' };
@@ -789,4 +790,586 @@ export function fly(
   };
   if (delay) tween(layer).delay(delay).call(start).start();
   else start();
+}
+
+export type ExpressionMotion =
+  | 'bounce'
+  | 'chuckle'
+  | 'tilt'
+  | 'shiver'
+  | 'shake'
+  | 'curious'
+  | 'pulse'
+  | 'float';
+
+export interface ExpressionMeta {
+  id: number;
+  key: string;
+  label: string;
+  accent: string;
+  motion: ExpressionMotion;
+  sfx: SfxName;
+}
+
+export const EXPRESSIONS: readonly ExpressionMeta[] = [
+  { id: 0, key: 'praise', label: '厉害', accent: THEME.gold, motion: 'bounce', sfx: 'bid' },
+  { id: 1, key: 'laugh', label: '大笑', accent: THEME.goldBright, motion: 'chuckle', sfx: 'tap' },
+  { id: 2, key: 'cool', label: '得意', accent: '#52b8ff', motion: 'tilt', sfx: 'chip' },
+  { id: 3, key: 'cry', label: '哭了', accent: '#67c8ff', motion: 'shiver', sfx: 'pass' },
+  { id: 4, key: 'angry', label: '生气', accent: THEME.coral, motion: 'shake', sfx: 'fold' },
+  { id: 5, key: 'think', label: '思考', accent: THEME.muted, motion: 'curious', sfx: 'tap' },
+  { id: 6, key: 'fire', label: '上头', accent: '#ff8c3b', motion: 'pulse', sfx: 'raise' },
+  { id: 7, key: 'lucky', label: '好运', accent: '#52d18a', motion: 'float', sfx: 'bid' },
+];
+
+export interface GiftMeta {
+  id: number;
+  key: string;
+  label: string;
+  toast: (from: string, to: string) => string;
+  accent: string;
+  spin: number;
+  sfx: SfxName;
+}
+
+export const GIFTS: readonly GiftMeta[] = [
+  {
+    id: 0,
+    key: 'rose',
+    label: '送花',
+    toast: (from, to) => `${from} 送给 ${to} 一朵玫瑰`,
+    accent: '#f27999',
+    spin: 0,
+    sfx: 'bid',
+  },
+  {
+    id: 1,
+    key: 'cheers',
+    label: '干杯',
+    toast: (from, to) => `${from} 向 ${to} 举杯干杯`,
+    accent: THEME.goldBright,
+    spin: -18,
+    sfx: 'chip',
+  },
+  {
+    id: 2,
+    key: 'egg',
+    label: '砸蛋',
+    toast: (from, to) => `${from} 向 ${to} 砸了鸡蛋`,
+    accent: THEME.coral,
+    spin: 540,
+    sfx: 'fold',
+  },
+];
+
+function drawStar(g: Graphics, cx: number, cy: number, outer: number, inner: number, fill: string) {
+  g.fillColor = color(fill);
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    const r = i % 2 === 0 ? outer : inner;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    if (i === 0) g.moveTo(px, py);
+    else g.lineTo(px, py);
+  }
+  g.close();
+  g.fill();
+}
+
+/** Unified custom vector expression drawn on the same 100-unit grid as `avatar()`. */
+export function drawExpression(parent: Node, index: number, x: number, y: number, radius: number): Node {
+  const expr = EXPRESSIONS[Math.abs(index) % EXPRESSIONS.length];
+  const target = node(parent, x, y, radius * 2, radius * 2, `expr:${expr.key}`);
+  const g = target.addComponent(Graphics);
+  const u = radius / 50;
+  const ink = '#302128';
+  const cream = '#fff7e2';
+  const blush = '#f27c6e';
+
+  const baseFill =
+    expr.key === 'angry'
+      ? '#ff7354'
+      : expr.key === 'fire'
+        ? '#ffc64a'
+        : expr.key === 'lucky'
+          ? '#ffd966'
+          : '#ffd25a';
+  const shadeFill =
+    expr.key === 'angry'
+      ? '#db4d36'
+      : expr.key === 'fire'
+        ? '#e8982a'
+        : '#eab134';
+  const rimFill =
+    expr.key === 'angry' ? '#9e281d' : expr.key === 'fire' ? '#b85c18' : '#b87e1b';
+
+  const fillOval = (cx: number, cy: number, rx: number, ry: number, hex: string, alpha = 255) => {
+    g.fillColor = color(hex, alpha);
+    g.ellipse(cx * u, cy * u, rx * u, ry * u);
+    g.fill();
+  };
+
+  // Blazing flame crown behind head for `fire`.
+  if (expr.key === 'fire') {
+    g.fillColor = color('#ff5722');
+    g.moveTo(-40 * u, 6 * u);
+    g.quadraticCurveTo(-50 * u, 30 * u, -28 * u, 42 * u);
+    g.quadraticCurveTo(-24 * u, 30 * u, -18 * u, 34 * u);
+    g.quadraticCurveTo(-12 * u, 56 * u, 0, 58 * u);
+    g.quadraticCurveTo(14 * u, 54 * u, 16 * u, 34 * u);
+    g.quadraticCurveTo(26 * u, 40 * u, 30 * u, 46 * u);
+    g.quadraticCurveTo(48 * u, 28 * u, 40 * u, 6 * u);
+    g.close();
+    g.fill();
+
+    g.fillColor = color('#ffaa2b');
+    g.moveTo(-28 * u, 14 * u);
+    g.quadraticCurveTo(-30 * u, 32 * u, -16 * u, 38 * u);
+    g.quadraticCurveTo(-10 * u, 30 * u, -4 * u, 32 * u);
+    g.quadraticCurveTo(-2 * u, 48 * u, 4 * u, 48 * u);
+    g.quadraticCurveTo(12 * u, 44 * u, 12 * u, 30 * u);
+    g.quadraticCurveTo(22 * u, 32 * u, 28 * u, 14 * u);
+    g.close();
+    g.fill();
+  }
+
+  // Soft drop shadow
+  fillOval(0, -5, 44, 42, '#000000', 80);
+
+  // Base tactile head
+  const headR = expr.key === 'fire' ? 40 : 42;
+  g.fillColor = color(baseFill);
+  g.circle(0, 0, headR * u);
+  g.fill();
+
+  // Subtle lower crescent shade
+  g.fillColor = color(shadeFill, 140);
+  g.moveTo(-headR * 0.9 * u, -6 * u);
+  g.quadraticCurveTo(0, -headR * 1.15 * u, headR * 0.9 * u, -6 * u);
+  g.quadraticCurveTo(0, -headR * 0.62 * u, -headR * 0.9 * u, -6 * u);
+  g.close();
+  g.fill();
+
+  // Glossy top-left specular highlight
+  fillOval(-16, 22, 13, 6.5, '#fffdf2', 110);
+
+  // Crisp outer rim stroke
+  g.lineWidth = Math.max(1.2, 3.2 * u);
+  g.strokeColor = color(rimFill);
+  g.circle(0, 0, (headR - 1.4) * u);
+  g.stroke();
+
+  switch (expr.key) {
+    case 'praise': {
+      // Rosy cheeks
+      fillOval(-24, -6, 7.5, 4.5, blush, 150);
+      fillOval(24, -6, 7.5, 4.5, blush, 150);
+      // Starry eyes
+      drawStar(g, -15 * u, 9 * u, 12 * u, 5 * u, '#b85c12');
+      drawStar(g, -15 * u, 9 * u, 11 * u, 4.5 * u, '#ff981a');
+      drawStar(g, -15 * u, 9 * u, 7.5 * u, 3 * u, cream);
+      drawStar(g, 15 * u, 9 * u, 12 * u, 5 * u, '#b85c12');
+      drawStar(g, 15 * u, 9 * u, 11 * u, 4.5 * u, '#ff981a');
+      drawStar(g, 15 * u, 9 * u, 7.5 * u, 3 * u, cream);
+      // Wide happy grin
+      g.fillColor = color(ink);
+      g.moveTo(-18 * u, -8 * u);
+      g.quadraticCurveTo(0, -32 * u, 18 * u, -8 * u);
+      g.quadraticCurveTo(0, -12 * u, -18 * u, -8 * u);
+      g.close();
+      g.fill();
+      g.fillColor = color('#ff7d78');
+      g.ellipse(0, -18 * u, 9 * u, 5 * u);
+      g.fill();
+      // Golden cheek sparkle accent
+      drawStar(g, 33 * u, 28 * u, 9 * u, 2.8 * u, '#fff3b0');
+      break;
+    }
+    case 'laugh': {
+      fillOval(-25, -5, 8, 4.5, blush, 155);
+      fillOval(25, -5, 8, 4.5, blush, 155);
+      // Closed ^ ^ eyes
+      g.lineWidth = Math.max(1.5, 4.2 * u);
+      g.strokeColor = color(ink);
+      for (const s of [-1, 1]) {
+        g.moveTo(s * 24 * u, 6 * u);
+        g.quadraticCurveTo(s * 16 * u, 22 * u, s * 8 * u, 6 * u);
+        g.stroke();
+      }
+      // Joy teardrops
+      for (const s of [-1, 1]) {
+        g.fillColor = color('#64ccff');
+        g.moveTo(s * 31 * u, 7 * u);
+        g.bezierCurveTo(s * 43 * u, 1 * u, s * 44 * u, -12 * u, s * 33 * u, -10 * u);
+        g.bezierCurveTo(s * 27 * u, -8 * u, s * 28 * u, 2 * u, s * 31 * u, 7 * u);
+        g.close();
+        g.fill();
+      }
+      // Wide laughing mouth with teeth & tongue
+      g.fillColor = color(ink);
+      g.moveTo(-23 * u, -4 * u);
+      g.quadraticCurveTo(0, -37 * u, 23 * u, -4 * u);
+      g.quadraticCurveTo(0, -10 * u, -23 * u, -4 * u);
+      g.close();
+      g.fill();
+      g.fillColor = color(cream);
+      g.roundRect(-16 * u, -11 * u, 32 * u, 6 * u, 2 * u);
+      g.fill();
+      g.fillColor = color('#ff7675');
+      g.ellipse(0, -21 * u, 11 * u, 5.5 * u);
+      g.fill();
+      break;
+    }
+    case 'cool': {
+      // Sleek sunglasses
+      g.fillColor = color('#1e242b');
+      g.roundRect(-34 * u, 2 * u, 30 * u, 19 * u, 6 * u);
+      g.fill();
+      g.roundRect(4 * u, 2 * u, 30 * u, 19 * u, 6 * u);
+      g.fill();
+      // Bridge & temples
+      g.lineWidth = Math.max(1.4, 4 * u);
+      g.strokeColor = color('#1e242b');
+      g.moveTo(-6 * u, 13 * u);
+      g.quadraticCurveTo(0, 17 * u, 6 * u, 13 * u);
+      g.moveTo(-34 * u, 14 * u);
+      g.lineTo(-42 * u, 16 * u);
+      g.moveTo(34 * u, 14 * u);
+      g.lineTo(42 * u, 16 * u);
+      g.stroke();
+      // Diagonal glare bands
+      g.fillColor = color('#d9f1ff', 175);
+      for (const lx of [-28, 10]) {
+        g.moveTo(lx * u, 5 * u);
+        g.lineTo((lx + 7) * u, 18 * u);
+        g.lineTo((lx + 12) * u, 18 * u);
+        g.lineTo((lx + 5) * u, 5 * u);
+        g.close();
+        g.fill();
+      }
+      // Confident smirk
+      g.lineWidth = Math.max(1.4, 3.8 * u);
+      g.strokeColor = color(ink);
+      g.moveTo(-14 * u, -14 * u);
+      g.quadraticCurveTo(6 * u, -24 * u, 21 * u, -9 * u);
+      g.stroke();
+      // Tiny sparkle on right lens corner
+      drawStar(g, 31 * u, 21 * u, 7 * u, 2.2 * u, cream);
+      break;
+    }
+    case 'cry': {
+      // Streaming blue tear rivers
+      g.fillColor = color('#5ac8fa', 235);
+      g.roundRect(-24 * u, -34 * u, 13 * u, 38 * u, 5 * u);
+      g.fill();
+      g.roundRect(11 * u, -34 * u, 13 * u, 38 * u, 5 * u);
+      g.fill();
+      g.fillColor = color('#c2ecff', 210);
+      g.roundRect(-20 * u, -30 * u, 3.5 * u, 28 * u, 2 * u);
+      g.fill();
+      g.roundRect(15 * u, -30 * u, 3.5 * u, 28 * u, 2 * u);
+      g.fill();
+      // Worried brows
+      g.lineWidth = Math.max(1.4, 3.6 * u);
+      g.strokeColor = color(ink);
+      g.moveTo(-25 * u, 16 * u);
+      g.lineTo(-9 * u, 23 * u);
+      g.moveTo(25 * u, 16 * u);
+      g.lineTo(9 * u, 23 * u);
+      g.stroke();
+      // Tight shut eyes
+      g.lineWidth = Math.max(1.4, 4 * u);
+      g.moveTo(-24 * u, 6 * u);
+      g.lineTo(-9 * u, 6 * u);
+      g.moveTo(9 * u, 6 * u);
+      g.lineTo(24 * u, 6 * u);
+      g.stroke();
+      // Wailing mouth
+      g.fillColor = color(ink);
+      g.moveTo(-14 * u, -24 * u);
+      g.quadraticCurveTo(0, -6 * u, 14 * u, -24 * u);
+      g.quadraticCurveTo(0, -28 * u, -14 * u, -24 * u);
+      g.close();
+      g.fill();
+      g.fillColor = color('#ff8a80');
+      g.ellipse(0, -22 * u, 7.5 * u, 3.5 * u);
+      g.fill();
+      break;
+    }
+    case 'angry': {
+      // Sharp V-brows
+      g.lineWidth = Math.max(1.6, 4.8 * u);
+      g.strokeColor = color(ink);
+      g.moveTo(-27 * u, 18 * u);
+      g.lineTo(-8 * u, 8 * u);
+      g.moveTo(27 * u, 18 * u);
+      g.lineTo(8 * u, 8 * u);
+      g.stroke();
+      // Fierce eyes
+      fillOval(-15, 2, 5.5, 5.5, ink);
+      fillOval(15, 2, 5.5, 5.5, ink);
+      fillOval(-16.5, 3.8, 1.8, 1.8, '#ffffff');
+      fillOval(13.5, 3.8, 1.8, 1.8, '#ffffff');
+      // Gritted teeth box
+      g.fillColor = color(cream);
+      g.roundRect(-18 * u, -24 * u, 36 * u, 13 * u, 5 * u);
+      g.fill();
+      g.lineWidth = Math.max(1.2, 2.8 * u);
+      g.strokeColor = color(ink);
+      g.roundRect(-18 * u, -24 * u, 36 * u, 13 * u, 5 * u);
+      g.stroke();
+      g.lineWidth = Math.max(1, 2 * u);
+      g.moveTo(-6 * u, -24 * u);
+      g.lineTo(-6 * u, -11 * u);
+      g.moveTo(6 * u, -24 * u);
+      g.lineTo(6 * u, -11 * u);
+      g.moveTo(-18 * u, -17.5 * u);
+      g.lineTo(18 * u, -17.5 * u);
+      g.stroke();
+      // Comic anger vein mark at top-right
+      g.lineWidth = Math.max(1.2, 3.2 * u);
+      g.strokeColor = color('#fff1b8');
+      for (const [dx, dy] of [
+        [-1, 1],
+        [1, 1],
+        [-1, -1],
+        [1, -1],
+      ]) {
+        g.moveTo((28 + dx * 3) * u, (27 + dy * 9) * u);
+        g.quadraticCurveTo((28 + dx * 3) * u, (27 + dy * 3) * u, (28 + dx * 9) * u, (27 + dy * 3) * u);
+        g.stroke();
+      }
+      break;
+    }
+    case 'think': {
+      // Asymmetric raised brow + flat brow
+      g.lineWidth = Math.max(1.4, 3.8 * u);
+      g.strokeColor = color(ink);
+      g.moveTo(-25 * u, 16 * u);
+      g.quadraticCurveTo(-15 * u, 25 * u, -6 * u, 18 * u);
+      g.moveTo(7 * u, 14 * u);
+      g.lineTo(25 * u, 13 * u);
+      g.stroke();
+      // Side-glancing eyes
+      fillOval(-15, 6, 6.2, 6.8, cream);
+      fillOval(15, 6, 6.2, 6.8, cream);
+      fillOval(-13, 8, 3.8, 4.4, ink);
+      fillOval(17, 8, 3.8, 4.4, ink);
+      // Pursed skeptical mouth
+      g.lineWidth = Math.max(1.4, 3.6 * u);
+      g.strokeColor = color(ink);
+      g.moveTo(-10 * u, -12 * u);
+      g.quadraticCurveTo(2 * u, -9 * u, 12 * u, -15 * u);
+      g.stroke();
+      // Stylized chin-rest hand
+      g.fillColor = color('#ffdf80');
+      g.strokeColor = color('#b87e1b');
+      g.lineWidth = Math.max(1.2, 2.4 * u);
+      g.moveTo(-20 * u, -34 * u);
+      g.lineTo(-10 * u, -18 * u);
+      g.quadraticCurveTo(-4 * u, -12 * u, 0, -18 * u);
+      g.lineTo(4 * u, -26 * u);
+      g.lineTo(14 * u, -20 * u);
+      g.quadraticCurveTo(18 * u, -16 * u, 14 * u, -26 * u);
+      g.quadraticCurveTo(8 * u, -38 * u, -12 * u, -39 * u);
+      g.close();
+      g.fill();
+      g.stroke();
+      break;
+    }
+    case 'fire': {
+      // Determined brows
+      g.lineWidth = Math.max(1.4, 4.2 * u);
+      g.strokeColor = color(ink);
+      g.moveTo(-24 * u, 14 * u);
+      g.lineTo(-8 * u, 8 * u);
+      g.moveTo(24 * u, 14 * u);
+      g.lineTo(8 * u, 8 * u);
+      g.stroke();
+      // Gleaming hyped eyes
+      fillOval(-14, 1, 6.2, 6.2, ink);
+      fillOval(14, 1, 6.2, 6.2, ink);
+      fillOval(-15.5, 3, 2.4, 2.4, '#fff8c4');
+      fillOval(12.5, 3, 2.4, 2.4, '#fff8c4');
+      // Blazing hyped grin
+      g.fillColor = color(ink);
+      g.moveTo(-18 * u, -10 * u);
+      g.quadraticCurveTo(0, -32 * u, 18 * u, -10 * u);
+      g.quadraticCurveTo(0, -15 * u, -18 * u, -10 * u);
+      g.close();
+      g.fill();
+      g.fillColor = color('#ff6e40');
+      g.ellipse(0, -19 * u, 9 * u, 4.5 * u);
+      g.fill();
+      break;
+    }
+    case 'lucky': {
+      fillOval(-25, -4, 8, 4.5, blush, 155);
+      fillOval(25, -4, 8, 4.5, blush, 155);
+      // Blissful closed-arc eyes
+      g.lineWidth = Math.max(1.4, 4 * u);
+      g.strokeColor = color(ink);
+      for (const s of [-1, 1]) {
+        g.moveTo(s * 23 * u, 6 * u);
+        g.quadraticCurveTo(s * 15 * u, 18 * u, s * 7 * u, 6 * u);
+        g.stroke();
+      }
+      // Sweet smile
+      g.moveTo(-14 * u, -10 * u);
+      g.quadraticCurveTo(0, -24 * u, 14 * u, -10 * u);
+      g.stroke();
+      // Four-leaf clover tucked at top-right temple
+      const cx = 29 * u;
+      const cy = 27 * u;
+      g.lineWidth = Math.max(1.2, 2.6 * u);
+      g.strokeColor = color('#1e7a48');
+      g.moveTo(cx, cy - 2 * u);
+      g.quadraticCurveTo(cx - 5 * u, cy - 11 * u, cx - 10 * u, cy - 14 * u);
+      g.stroke();
+      g.fillColor = color('#2ecc71');
+      for (const [ox, oy] of [
+        [0, 8],
+        [0, -8],
+        [8, 0],
+        [-8, 0],
+      ]) {
+        g.circle(cx + ox * u, cy + oy * u, 7.2 * u);
+        g.fill();
+      }
+      g.fillColor = color('#9ff5bf');
+      g.circle(cx, cy, 3 * u);
+      g.fill();
+      drawStar(g, -31 * u, 28 * u, 7 * u, 2.2 * u, '#fff3b0');
+      break;
+    }
+  }
+
+  return target;
+}
+
+/** Unified custom vector gift prop. Returns a single container node for clean `fly()` animation. */
+export function drawGift(parent: Node, index: number, x: number, y: number, radius: number): Node {
+  const gift = GIFTS[Math.abs(index) % GIFTS.length];
+  const target = node(parent, x, y, radius * 2, radius * 2, `gift:${gift.key}`);
+  const u = radius / 50;
+
+  if (gift.key === 'rose') {
+    const g = target.addComponent(Graphics);
+    // Curved emerald stem
+    g.lineWidth = Math.max(1.6, 6 * u);
+    g.strokeColor = color('#2a9155');
+    g.moveTo(-14 * u, -42 * u);
+    g.quadraticCurveTo(2 * u, -14 * u, 2 * u, 6 * u);
+    g.stroke();
+    // Pointed leaves
+    g.fillColor = color('#37b368');
+    g.moveTo(-4 * u, -24 * u);
+    g.quadraticCurveTo(-28 * u, -24 * u, -30 * u, -8 * u);
+    g.quadraticCurveTo(-12 * u, -8 * u, -4 * u, -24 * u);
+    g.close();
+    g.fill();
+    g.moveTo(0, -18 * u);
+    g.quadraticCurveTo(26 * u, -20 * u, 30 * u, -2 * u);
+    g.quadraticCurveTo(12 * u, -4 * u, 0, -18 * u);
+    g.close();
+    g.fill();
+    // Calyx base
+    g.fillColor = color('#1e6e3e');
+    g.moveTo(-14 * u, 6 * u);
+    g.lineTo(0, -4 * u);
+    g.lineTo(14 * u, 6 * u);
+    g.close();
+    g.fill();
+    // Outer deep crimson petals
+    g.fillColor = color('#b81d46');
+    g.circle(-11 * u, 20 * u, 16 * u);
+    g.circle(11 * u, 20 * u, 16 * u);
+    g.circle(0, 12 * u, 17 * u);
+    g.fill();
+    // Middle velvet petals
+    g.fillColor = color('#e63965');
+    g.circle(-8 * u, 26 * u, 12 * u);
+    g.circle(8 * u, 26 * u, 12 * u);
+    g.circle(0, 21 * u, 13 * u);
+    g.fill();
+    // Inner luminous rosebud highlight
+    g.fillColor = color('#ff80a1');
+    g.ellipse(0, 28 * u, 10 * u, 6.5 * u);
+    g.fill();
+    g.fillColor = color('#c41d48');
+    g.ellipse(0, 29 * u, 5.5 * u, 3 * u);
+    g.fill();
+  } else if (gift.key === 'cheers') {
+    const drawMug = (side: -1 | 1) => {
+      const mug = node(target, side * 16 * u, -2 * u);
+      mug.angle = side * -14;
+      const mg = mug.addComponent(Graphics);
+      // Handle
+      mg.lineWidth = Math.max(1.4, 5.5 * u);
+      mg.strokeColor = color('#f0e7d5');
+      mg.roundRect(side === -1 ? -24 * u : 10 * u, -12 * u, 14 * u, 24 * u, 6 * u);
+      mg.stroke();
+      // Glass body & golden ale
+      mg.fillColor = color('#f0a824');
+      mg.roundRect(-16 * u, -28 * u, 32 * u, 42 * u, 6 * u);
+      mg.fill();
+      mg.lineWidth = Math.max(1.2, 2.8 * u);
+      mg.strokeColor = color('#fff7e6');
+      mg.roundRect(-16 * u, -28 * u, 32 * u, 42 * u, 6 * u);
+      mg.stroke();
+      // Vertical glass reflection
+      mg.fillColor = color('#ffe99e', 180);
+      mg.roundRect(-10 * u, -20 * u, 6 * u, 26 * u, 3 * u);
+      mg.fill();
+      // Fluffy foam crown
+      mg.fillColor = color('#fffcf2');
+      mg.circle(-11 * u, 16 * u, 9 * u);
+      mg.circle(0, 20 * u, 11 * u);
+      mg.circle(11 * u, 16 * u, 9 * u);
+      mg.fill();
+    };
+    drawMug(-1);
+    drawMug(1);
+    const fx = node(target, 0, 0).addComponent(Graphics);
+    drawStar(fx, 0, 34 * u, 11 * u, 3.2 * u, THEME.goldBright);
+  } else {
+    const g = target.addComponent(Graphics);
+    // Soft shadow under egg
+    g.fillColor = color('#000000', 75);
+    g.ellipse(0, -34 * u, 22 * u, 7 * u);
+    g.fill();
+    // Tapered egg silhouette
+    g.fillColor = color('#faefd7');
+    g.moveTo(0, 42 * u);
+    g.bezierCurveTo(22 * u, 42 * u, 34 * u, 6 * u, 32 * u, -14 * u);
+    g.bezierCurveTo(30 * u, -32 * u, 16 * u, -40 * u, 0, -40 * u);
+    g.bezierCurveTo(-16 * u, -40 * u, -30 * u, -32 * u, -32 * u, -14 * u);
+    g.bezierCurveTo(-34 * u, 6 * u, -22 * u, 42 * u, 0, 42 * u);
+    g.close();
+    g.fill();
+    // Warm tan bottom-right shade
+    g.fillColor = color('#e2c89d', 155);
+    g.moveTo(8 * u, 30 * u);
+    g.bezierCurveTo(22 * u, 14 * u, 28 * u, -4 * u, 26 * u, -16 * u);
+    g.bezierCurveTo(24 * u, -30 * u, 12 * u, -37 * u, -4 * u, -37 * u);
+    g.bezierCurveTo(10 * u, -26 * u, 18 * u, -6 * u, 8 * u, 30 * u);
+    g.close();
+    g.fill();
+    // Upper-left specular highlight
+    g.fillColor = color('#ffffff', 200);
+    g.ellipse(-12 * u, 10 * u, 6 * u, 13 * u);
+    g.fill();
+    // Warm dark outline
+    g.lineWidth = Math.max(1.2, 3 * u);
+    g.strokeColor = color('#5c3b28');
+    g.moveTo(0, 42 * u);
+    g.bezierCurveTo(22 * u, 42 * u, 34 * u, 6 * u, 32 * u, -14 * u);
+    g.bezierCurveTo(30 * u, -32 * u, 16 * u, -40 * u, 0, -40 * u);
+    g.bezierCurveTo(-16 * u, -40 * u, -30 * u, -32 * u, -32 * u, -14 * u);
+    g.bezierCurveTo(-34 * u, 6 * u, -22 * u, 42 * u, 0, 42 * u);
+    g.close();
+    g.stroke();
+  }
+
+  return target;
 }

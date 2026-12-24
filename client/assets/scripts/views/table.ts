@@ -4,8 +4,9 @@ import { LEVELS, MAX_SEATS, type Card, type ErrorCode, type SettleMessage } from
 import { getViewport } from '../widgets/layout';
 import { quality } from '../widgets/quality';
 import qrcode from 'qrcode-generator';
-import { avatar, card, chip, chipColor, chipStack, drawPokerTable, fly, handRankInfo, type HandTier,
-  releaseEffect, setTableTheme, tableTheme, TABLE_THEMES, takeEffect } from '../widgets/pieces';
+import { avatar, card, chip, chipColor, chipStack, drawExpression, drawGift, drawPokerTable, EXPRESSIONS, fly,
+  GIFTS, handRankInfo, type HandTier, releaseEffect, setTableTheme, tableTheme, TABLE_THEMES,
+  takeEffect } from '../widgets/pieces';
 import { sfx } from '../widgets/sound';
 import {
   animations,
@@ -29,9 +30,7 @@ import {
   type ButtonOptions,
 } from '../widgets/ui';
 
-const EMOJIS = ['👍', '😂', '😎', '😭', '😡', '🤔', '🔥', '🍀'];
 const QUICK_CHAT = ['大家好！', '好牌！', '让我想想', '轮到你啦', '高手啊！', '再来一局'];
-const GIFTS = ['🌹', '🍻', '🥚'];
 const ERRORS: Partial<Record<ErrorCode, string>> = {
   NOT_HOST: '只有房主可以操作',
   NOT_READY: '还有玩家未准备',
@@ -171,12 +170,13 @@ export class TableView {
   protected cards: Card[] | null = null;
   protected settle: (SettleMessage & { handNo: number }) | null = null;
   private duelCards: { seat: number; cards: Card[] }[] = [];
-  protected menu: '' | 'invite' | 'raise' | 'compare' | 'emoji' | 'settings' | 'history' = '';
+  protected menu: '' | 'invite' | 'raise' | 'compare' | 'emoji' | 'settings' | 'history' | 'seat' = '';
   protected showRules = false;
   protected leaveConfirm = false;
   protected foldConfirmUntil = 0;
   private topBetConfirmUntil = 0;
   protected emojiCooldownUntil = 0;
+  private giftCooldownUntil = 0;
   protected settleEndsAt = 0;
   protected history: HandRecord[] = [];
   private readonly shownStacks = new Map<number, number>();
@@ -189,7 +189,7 @@ export class TableView {
   protected drawnHand = '';
   private shownMenu = '';
   private menuOpening = false;
-  private social: { mode: 'gift' | 'manage'; confirm: string } | null = null;
+  private seatMenu: { seat: number; confirm: '' | 'transferHost' | 'kick' } | null = null;
 
   private offline = false;
   /** The last submitted action, locked until the server answers with a changed state. */
@@ -241,7 +241,10 @@ export class TableView {
   /** Keeps the table readable but refuses actions until `resync`. */
   setOffline() {
     this.offline = true;
-    if (this.menu === 'raise' || this.menu === 'compare') this.menu = '';
+    if (this.menu === 'raise' || this.menu === 'compare' || this.menu === 'seat') {
+      this.menu = '';
+      this.seatMenu = null;
+    }
     this.render();
   }
 
@@ -255,6 +258,8 @@ export class TableView {
     this.drawnHand = '';
     this.shownStacks.clear();
     this.menu = '';
+    this.seatMenu = null;
+    this.giftCooldownUntil = 0;
     this.showRules = false;
     this.leaveConfirm = false;
     this.foldConfirmUntil = 0;
@@ -333,20 +338,22 @@ export class TableView {
         break;
       }
       case 'emoji':
-        this.showEmoji(payload.seat, EMOJIS[payload.id % EMOJIS.length]);
+        this.showExpression(payload.seat, payload.id);
         return;
       case 'chat':
         if (QUICK_CHAT[payload.id]) {
-          this.showEmoji(payload.seat, QUICK_CHAT[payload.id], true);
+          this.showChatBubble(payload.seat, QUICK_CHAT[payload.id]);
           this.toast(`${this.playerName(payload.seat)}：${QUICK_CHAT[payload.id]}`);
         }
         return;
-      case 'gift':
-        if (GIFTS[payload.id]) {
-          this.showGift(payload.seat, payload.targetSeat, GIFTS[payload.id]);
-          this.toast(`${this.playerName(payload.seat)} 送给 ${this.playerName(payload.targetSeat)} ${GIFTS[payload.id]}`);
+      case 'gift': {
+        const gift = GIFTS[payload.id];
+        if (gift) {
+          this.showGift(payload.seat, payload.targetSeat, payload.id);
+          this.toast(gift.toast(this.playerName(payload.seat), this.playerName(payload.targetSeat)));
         }
         return;
+      }
       case 'error': {
         this.pending = null;
         const text = ERRORS[payload.code as ErrorCode];
@@ -516,6 +523,10 @@ export class TableView {
       this.emojiCooldownUntil = 0;
       this.render();
     }
+    if (this.giftCooldownUntil > 0 && now >= this.giftCooldownUntil) {
+      this.giftCooldownUntil = 0;
+      this.render();
+    }
     if (this.state) for (const update of this.tickers.values()) update(now);
   }
 
@@ -656,8 +667,21 @@ export class TableView {
       this.showRules = false;
       this.leaveConfirm = false;
     }
-    this.social = null;
+    if (this.menu !== 'seat') this.seatMenu = null;
     this.render();
+  }
+
+  private openSeatMenu(seat: number) {
+    const me = this.me();
+    if (!me || seat === me.seat || this.menu === 'compare') return;
+    if (!this.players().some((p) => p.seat === seat)) return;
+    if (this.menu === 'seat' && this.seatMenu?.seat === seat) {
+      this.setMenu('');
+      return;
+    }
+    this.seatMenu = { seat, confirm: '' };
+    if (this.menu === 'seat') this.render();
+    else this.setMenu('seat');
   }
 
   private requestLevel(level: number) {
@@ -1039,22 +1063,30 @@ export class TableView {
     const isTurn = this.isTurnPhase() && turnSeat === n;
     const isWinner = Boolean(this.settle?.winners.includes(n));
     const isCompareTarget = this.menu === 'compare' && this.targets().includes(n);
+    const canInteract = !isMe && Boolean(me) && this.menu !== 'compare';
+    const isSeatSelected = this.menu === 'seat' && this.seatMenu?.seat === n;
     const r = wide ? (isMe ? 36 : 37) : isMe ? 42 : 44;
     // Each part redraws on its own, so a turn change leaves the face, cards and bets alone.
     const part = (id: string, key: unknown, draw: Parameters<TableView['part']>[3]) =>
       this.part(seat, `${id}${n}`, [isMe, key], draw);
 
-    part('glow', [isWinner, isTurn], (layer) => {
+    part('glow', [isWinner, isTurn, isSeatSelected], (layer) => {
       if (isWinner) ring(layer, 0, 0, r + 7, THEME.gold, 7, 255);
       if (isTurn) {
         ring(layer, 0, 0, r + 10, THEME.gold, 16, 38);
         ring(layer, 0, 0, r + 11, THEME.goldBright, 2.5, 135);
       }
+      if (isSeatSelected) ring(layer, 0, 0, r + 6, THEME.goldBright, 3.5, 235);
     });
 
-    part('face', [player.avatar, dim], (layer) => {
-      avatar(layer, player.avatar, 0, 0, r);
-      if (dim) circle(layer, 0, 0, r, '#000000', 155);
+    part('face', [player.avatar, dim, canInteract], (layer) => {
+      const visual = node(layer, 0, 0, r * 2, r * 2);
+      avatar(visual, player.avatar, 0, 0, r);
+      if (dim) circle(visual, 0, 0, r, '#000000', 155);
+      if (canInteract) {
+        const hit = node(layer, 0, 0, r * 2 + 16, r * 2 + 16, `btn:seat${n}`);
+        onTap(hit, () => this.openSeatMenu(n), { face: visual });
+      }
     });
 
     part('timer', isTurn, (layer) => {
@@ -1089,7 +1121,9 @@ export class TableView {
     });
 
     const score = this.seatScoreText(player, isMe);
-    part('plate', [player.nickname, score, isTurn], (layer) => this.drawPlate(layer, player, score, isMe, isTurn));
+    part('plate', [player.nickname, score, isTurn, canInteract], (layer) =>
+      this.drawPlate(layer, player, score, isMe, isTurn, canInteract),
+    );
 
     const bet = phase === 'WAITING' ? 0 : this.seatBetAmount(player);
     part('bet', [bet, side], (layer) => {
@@ -1207,7 +1241,14 @@ export class TableView {
     };
   }
 
-  private drawPlate(layer: Node, player: any, score: { text: string; color: string }, isMe: boolean, isTurn: boolean) {
+  private drawPlate(
+    layer: Node,
+    player: any,
+    score: { text: string; color: string },
+    isMe: boolean,
+    isTurn: boolean,
+    canInteract = false,
+  ) {
     const wide = this.isWide();
     const plateW = isMe ? (wide ? 164 : 178) : wide ? 128 : 146;
     const plateH = isMe ? (wide ? 68 : 78) : wide ? 46 : 56;
@@ -1219,6 +1260,7 @@ export class TableView {
       borderAlpha: isTurn ? 230 : isMe ? 150 : 145,
       shadow: false,
     });
+    if (canInteract) onTap(plate, () => this.openSeatMenu(player.seat), { scale: false });
     const textX = isMe ? -plateW / 2 + 16 : 0;
     const options = { bold: true, align: isMe ? 'left' : 'center', maxWidth: plateW - (isMe ? 28 : 14) } as const;
     const nameY = isMe ? (wide ? 14 : 17) : wide ? 10 : 13;
@@ -1850,9 +1892,28 @@ export class TableView {
       case 'invite':
         return [code, totalHands, baseStake, turnSeconds];
       case 'emoji':
-        return this.social
-          ? [this.social, phase, this.players().map((p) => [p.seat, p.nickname, p.ready, p.online])]
-          : isHost;
+        return isHost;
+      case 'seat': {
+        if (!this.seatMenu) return null;
+        const target = this.players().find((p) => p.seat === this.seatMenu?.seat);
+        if (!target) return null;
+        return [
+          this.seatMenu.seat,
+          this.seatMenu.confirm,
+          this.slot(target.seat),
+          target.nickname,
+          target.avatar,
+          target.online,
+          target.ready,
+          this.seatScoreText(target, false).text,
+          isHost,
+          target.seat === hostSeat,
+          phase === 'WAITING',
+          this.state.handNo > 0,
+          this.giftCooldownUntil > Date.now(),
+          this.offline,
+        ];
+      }
       case 'history':
         return [this.history, this.players().map((p) => [p.nickname, p.score])];
       case 'settings':
@@ -1866,7 +1927,15 @@ export class TableView {
   }
 
   private renderMenu() {
-    if (this.social?.mode === 'manage' && this.me()?.seat !== this.state.hostSeat) this.social = null;
+    if (this.menu === 'seat') {
+      const target = this.players().find((p) => p.seat === this.seatMenu?.seat);
+      if (!target || target.seat === this.me()?.seat) {
+        this.menu = '';
+        this.seatMenu = null;
+      } else if (this.seatMenu?.confirm && this.me()?.seat !== this.state.hostSeat) {
+        this.seatMenu = { seat: target.seat, confirm: '' };
+      }
+    }
     this.menuOpening = this.shownMenu !== this.menu;
     this.shownMenu = this.menu;
     this.part(this.menuLayer, 'menu', [this.menu, this.menuKey()], (layer) => this.drawMenu(layer));
@@ -1878,59 +1947,80 @@ export class TableView {
     tween(target).to(duration, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
   }
 
-  private drawMenu(layer: Node) {
+  private drawMenu(layer: Node): ((now: number) => void) | void {
     if (this.menu === 'invite') return this.drawInvitation(layer);
-    if (this.menu === 'emoji' && this.social) return this.drawSocialTargets(layer, this.social);
+    if (this.menu === 'seat') return this.drawSeatMenu(layer);
     const wide = this.isWide();
     const me = this.me();
     this.drawGameMenu(layer, wide, me);
 
     if (this.menu === 'emoji') {
       backdrop(layer, 75, () => this.setMenu(''));
-      const trayW = wide ? 640 : 708;
-      const trayH = wide ? 272 : 342;
-      const tray = panel(layer, 0, wide ? -116 : -338 - getViewport().edge, trayW, trayH, {
+      const trayW = wide ? 656 : 708;
+      const trayH = wide ? 330 : 412;
+      const tray = panel(layer, 0, wide ? -68 : -284 - getViewport().edge, trayW, trayH, {
         fill: THEME.panel,
         alpha: 248,
         radius: 24,
         border: THEME.goldDim,
         borderAlpha: 200,
       });
-      const step = wide ? 76 : 84;
-      const row = wide ? 58 : 74;
-      const centerY = wide ? -18 : -22;
-      const col = (trayW - 32) / 3;
+      const host = me && me.seat === this.state.hostSeat;
+      label(
+        tray,
+        host ? '点击对手头像可互动送礼或管理玩家' : '点击对手头像可直接发送互动效果',
+        0,
+        wide ? 148 : 186,
+        wide ? 15 : 18,
+        THEME.muted,
+        { maxWidth: trayW - 40 },
+      );
+      const chatCol = wide ? 206 : 224;
       QUICK_CHAT.forEach((text, id) => {
+        const rowY = id < 3 ? (wide ? 110 : 138) : (wide ? 64 : 78);
         button(tray, {
-          name: `chat${id}`, text, x: (id % 3 - 1) * col, y: centerY + (1 - Math.floor(id / 3)) * row,
-          width: col - 10, height: row - 10, size: wide ? 20 : 25, fill: THEME.panelSoft,
+          name: `chat${id}`,
+          text,
+          x: (id % 3 - 1) * chatCol,
+          y: rowY,
+          width: wide ? 196 : 214,
+          height: wide ? 40 : 52,
+          size: wide ? 19 : 24,
+          fill: THEME.panelSoft,
           onClick: () => {
             this.tell('chat', { id });
             this.setMenu('');
           },
         });
       });
-      const host = me && me.seat === this.state.hostSeat;
-      button(tray, {
-        name: 'gifts', text: '互动礼物', x: host ? -col / 2 : 0, y: centerY + 2 * row,
-        width: col - 10, height: row - 10, size: wide ? 20 : 25, fill: THEME.secondary,
-        onClick: () => this.setSocial('gift'),
-      });
-      if (host) {
-        button(tray, {
-          name: 'manageRoom', text: '房间管理', x: col / 2, y: centerY + 2 * row,
-          width: col - 10, height: row - 10, size: wide ? 20 : 25, fill: THEME.secondary,
-          onClick: () => this.setSocial('manage'),
-        });
-      }
-      EMOJIS.forEach((emoji, id) => {
-        const item = node(tray, -((EMOJIS.length - 1) * step) / 2 + id * step, centerY - row - 10, wide ? 68 : 78, wide ? 68 : 78, `btn:emoji${id}`);
-        circle(item, 0, 0, wide ? 28 : 34, THEME.panelSoft, 220, THEME.border, 1.5);
-        label(item, emoji, 0, -1, wide ? 34 : 42);
-        onTap(item, () => {
-          if (this.tell('emoji', { id })) this.emojiCooldownUntil = Date.now() + 2000;
-          this.setMenu('');
-        });
+      const divider = node(tray, 0, wide ? 32 : 38).addComponent(Graphics);
+      divider.strokeColor = color(THEME.border, 120);
+      divider.lineWidth = 1.5;
+      divider.moveTo(-trayW / 2 + 24, 0);
+      divider.lineTo(trayW / 2 - 24, 0);
+      divider.stroke();
+
+      const colW = wide ? 154 : 166;
+      const tileW = wide ? 144 : 154;
+      const tileH = wide ? 74 : 92;
+      const exprR = wide ? 21 : 26;
+      EXPRESSIONS.forEach((expr, idx) => {
+        const col = idx % 4;
+        const row = Math.floor(idx / 4);
+        const tx = (col - 1.5) * colW;
+        const ty = row === 0 ? (wide ? -18 : -22) : (wide ? -102 : -126);
+        const item = node(tray, tx, ty, tileW, tileH, `btn:emoji${expr.id}`);
+        const face = rect(item, 0, 0, tileW, tileH, THEME.panelSoft, 14, 232, THEME.border, 1.5, 190);
+        drawExpression(face, expr.id, 0, wide ? 11 : 13, exprR);
+        label(face, expr.label, 0, wide ? -23 : -29, wide ? 14 : 18, THEME.text, { bold: true });
+        onTap(
+          item,
+          () => {
+            if (this.tell('emoji', { id: expr.id })) this.emojiCooldownUntil = Date.now() + 2000;
+            this.setMenu('');
+          },
+          { face },
+        );
       });
       this.popIn(tray, 0.16);
     }
@@ -2734,99 +2824,443 @@ export class TableView {
     return true;
   }
 
-  private setSocial(mode: 'gift' | 'manage' | null, confirm = '') {
-    this.social = mode && { mode, confirm };
-    this.render();
-  }
-
-  private drawSocialTargets(layer: Node, { mode, confirm }: { mode: 'gift' | 'manage'; confirm: string }) {
+  private drawSeatMenu(layer: Node): ((now: number) => void) | void {
     const me = this.me();
-    if (!me) return;
-    const others = this.players().filter((p) => p.seat !== me.seat);
+    const menuState = this.seatMenu;
+    if (!me || !menuState) return;
+    const target = this.players().find((p) => p.seat === menuState.seat);
+    if (!target || target.seat === me.seat) return;
+
     const wide = this.isWide();
-    const row = wide ? 66 : 86;
-    const size = wide ? 20 : 24;
-    const h = (Math.max(1, others.length) + 1) * row + 28;
-    backdrop(layer, 145, () => this.setMenu(''));
-    const tray = panel(layer, 0, 0, 640, h, { fill: THEME.panel, radius: 24, border: THEME.goldDim });
-    const top = h / 2 - 14 - row / 2;
-    label(tray, mode === 'gift' ? '互动礼物' : '房间管理', 0, top, size + 5, THEME.goldBright, { bold: true });
-    button(tray, {
-      name: 'socialBack', text: '返回', x: -246, y: top, width: 104, height: row - 14, size, fill: THEME.panelSoft,
-      onClick: () => this.setSocial(null),
+    const isHost = me.seat === this.state.hostSeat;
+    const canTransfer = isHost && Boolean(target.online);
+    const removable = this.state.handNo > 0 ? !target.online && this.minPlayers() === this.maxSeats() : !target.ready;
+    const canKick = isHost && this.state.phase === 'WAITING' && removable;
+    const hasHostRow = canTransfer || canKick;
+
+    const cardW = wide ? 340 : 384;
+    const cardH = hasHostRow ? (wide ? 228 : 274) : (wide ? 166 : 198);
+    const { x: sx, y: sy, side } = this.slot(target.seat);
+    const r = wide ? 37 : 44;
+    const rawX = side === 'left' ? sx + r + 18 + cardW / 2 : side === 'right' ? sx - r - 18 - cardW / 2 : sx;
+    const rawY = side === 'top' ? sy - (wide ? 86 : 104) - cardH / 2 : sy - 8;
+
+    const vp = getViewport();
+    const halfW = Math.min(vp.visibleW / 2, wide ? 630 : 368) - cardW / 2 - 10;
+    const topLimit = (wide ? 286 : 566 + vp.edge) - cardH / 2;
+    const bottomLimit = (wide ? -254 : -498 - vp.edge) + cardH / 2;
+    const px = Math.max(-halfW, Math.min(halfW, rawX));
+    const py = Math.max(bottomLimit, Math.min(topLimit, rawY));
+
+    backdrop(layer, 70, () => this.setMenu(''));
+    const cardNode = panel(layer, px, py, cardW, cardH, {
+      fill: THEME.panel,
+      alpha: 250,
+      radius: 22,
+      border: THEME.goldDim,
+      borderAlpha: 215,
     });
-    if (!others.length) label(tray, '暂无其他玩家', 0, top - row, size, THEME.muted);
-    others.forEach(({ seat, nickname, ready, online }, i) => {
-      const y = top - (i + 1) * row;
-      label(tray, `${seat + 1}号  ${nickname}`, -294, y, size, THEME.text, { align: 'left', maxWidth: 244 });
-      if (mode === 'gift') {
-        GIFTS.forEach((text, id) => {
-          button(tray, {
-            name: `gift${id}:${seat}`, text, x: 20 + id * 112, y, width: 100, height: row - 12,
-            size: size + 9, fill: THEME.panelSoft,
-            onClick: () => {
-              this.tell('gift', { id, targetSeat: seat });
-              this.setMenu('');
-            },
-          });
-        });
-        return;
+
+    const headerY = hasHostRow ? (wide ? 79 : 96) : (wide ? 48 : 58);
+    avatar(cardNode, target.avatar, -cardW / 2 + (wide ? 38 : 44), headerY, wide ? 21 : 25);
+    label(cardNode, target.nickname, -cardW / 2 + (wide ? 70 : 80), headerY + (wide ? 9 : 11), wide ? 20 : 23, THEME.text, {
+      bold: true,
+      align: 'left',
+      maxWidth: cardW - (wide ? 122 : 138),
+    });
+    const score = this.seatScoreText(target, false);
+    const subtitle = `${target.seat === this.state.hostSeat ? '房主 · ' : ''}${target.seat + 1}号座 · ${target.online ? score.text : '离线'}`;
+    label(
+      cardNode,
+      subtitle,
+      -cardW / 2 + (wide ? 70 : 80),
+      headerY - (wide ? 11 : 14),
+      wide ? 15 : 17,
+      target.online ? score.color : THEME.muted,
+      {
+        align: 'left',
+        maxWidth: cardW - (wide ? 122 : 138),
+      },
+    );
+
+    const closeBtn = node(cardNode, cardW / 2 - (wide ? 26 : 30), headerY + 4, 44, 44, 'btn:closeSeatMenu');
+    circle(closeBtn, 0, 0, wide ? 15 : 18, THEME.panelSoft, 240, THEME.border, 1.5);
+    drawIcon(closeBtn, 'close', 0, 0, wide ? 14 : 16, THEME.muted);
+    onTap(closeBtn, () => this.setMenu(''));
+
+    const giftY = hasHostRow ? (wide ? 7 : 10) : (wide ? -24 : -28);
+    const giftCooling = this.giftCooldownUntil > Date.now();
+    const canGift = Boolean(target.online) && !this.offline && !giftCooling;
+    const tileW = wide ? 96 : 108;
+    const tileH = wide ? 76 : 90;
+    const tileStep = wide ? 104 : 116;
+
+    GIFTS.forEach((gift, id) => {
+      const tx = (id - 1) * tileStep;
+      const tile = node(cardNode, tx, giftY, tileW, tileH, canGift ? `btn:gift${id}:${target.seat}` : `off:gift${id}:${target.seat}`);
+      const face = rect(
+        tile,
+        0,
+        0,
+        tileW,
+        tileH,
+        canGift ? THEME.panelSoft : THEME.disabled,
+        14,
+        canGift ? 235 : 155,
+        canGift ? THEME.border : THEME.borderSoft,
+        1.5,
+        canGift ? 200 : 120,
+      );
+      const art = drawGift(face, gift.id, 0, wide ? 11 : 14, wide ? 22 : 26);
+      if (!canGift) setOpacity(art, 130);
+      label(face, gift.label, 0, wide ? -20 : -24, wide ? 15 : 18, canGift ? THEME.text : THEME.muted, { bold: true });
+      if (canGift) {
+        onTap(
+          tile,
+          () => {
+            if (this.tell('gift', { id, targetSeat: target.seat })) {
+              this.giftCooldownUntil = Date.now() + 2000;
+            }
+            this.setMenu('');
+          },
+          { face },
+        );
       }
-      const manage = (action: 'transferHost' | 'kick', text: string, x: number) => {
-        const name = `${action}:${seat}`;
-        button(tray, {
-          name, text: confirm === name ? '确认' + text : text, x, y, width: 158, height: row - 12, size,
-          fill: action === 'kick' ? THEME.danger : THEME.secondary,
+    });
+
+    let ticker: ((now: number) => void) | undefined;
+    if (!target.online) {
+      badge(cardNode, '离线暂不可互动', 0, giftY, {
+        fill: THEME.bgDeep,
+        textFill: THEME.muted,
+        border: THEME.border,
+        size: wide ? 15 : 18,
+        height: wide ? 30 : 36,
+        alpha: 235,
+      });
+    } else if (giftCooling) {
+      const coolBadge = badge(cardNode, '', 0, giftY, {
+        fill: THEME.bgDeep,
+        textFill: THEME.goldBright,
+        border: THEME.goldDim,
+        size: wide ? 15 : 18,
+        width: wide ? 132 : 152,
+        height: wide ? 30 : 36,
+        alpha: 235,
+      });
+      const coolLabel = coolBadge.getComponentInChildren(Label)!;
+      ticker = (now: number) => {
+        const sec = Math.max(1, Math.ceil((this.giftCooldownUntil - now) / 1000));
+        coolLabel.string = `互动冷却 ${sec}s`;
+      };
+    }
+
+    if (hasHostRow) {
+      const divider = node(cardNode, 0, wide ? -44 : -50).addComponent(Graphics);
+      divider.strokeColor = color(THEME.border, 110);
+      divider.lineWidth = 1.5;
+      divider.moveTo(-cardW / 2 + 22, 0);
+      divider.lineTo(cardW / 2 - 22, 0);
+      divider.stroke();
+
+      const btnY = wide ? -78 : -92;
+      const btnH = wide ? 44 : 54;
+      const both = canTransfer && canKick;
+      const btnW = both ? (cardW - 56) / 2 : cardW - 44;
+
+      const drawHostBtn = (action: 'transferHost' | 'kick', text: string, confirmText: string, fill: string, x: number) => {
+        const confirmed = menuState.confirm === action;
+        button(cardNode, {
+          name: `${action}:${target.seat}`,
+          text: confirmed ? confirmText : text,
+          x,
+          y: btnY,
+          width: btnW,
+          height: btnH,
+          radius: 13,
+          size: wide ? 17 : 20,
+          fill: confirmed ? THEME.primary : fill,
+          border: confirmed ? THEME.goldBright : THEME.border,
           onClick: () => {
-            if (confirm !== name) return this.setSocial(mode, name);
-            this.tell(action, { seat });
+            if (!confirmed) {
+              this.seatMenu = { seat: target.seat, confirm: action };
+              this.render();
+              return;
+            }
+            this.tell(action, { seat: target.seat });
             this.setMenu('');
           },
         });
       };
-      if (online) manage('transferHost', '转让房主', 44);
-      else label(tray, '离线', 44, y, size, THEME.muted);
-      const removable = this.state.handNo > 0 ? !online && this.minPlayers() === this.maxSeats() : !ready;
-      if (this.state.phase === 'WAITING' && removable) manage('kick', '移出', 216);
-    });
+
+      if (canTransfer) {
+        drawHostBtn('transferHost', '转让房主', '确认转让', THEME.secondary, both ? -(cardW - 44) / 4 : 0);
+      }
+      if (canKick) {
+        drawHostBtn('kick', '移出房间', '确认移出', THEME.danger, both ? (cardW - 44) / 4 : 0);
+      }
+    }
+
+    this.popIn(cardNode, 0.14);
+    return ticker;
   }
 
   private playerName(seat: number) {
     return this.players().find((player) => player.seat === seat)?.nickname ?? `玩家${seat + 1}`;
   }
 
-  private showGift(seat: number, targetSeat: number, gift: string) {
-    if (document.hidden) return;
-    if (reducedMotion()) return this.showEmoji(targetSeat, gift);
-    const size = this.isWide() ? 48 : 60;
-    fly(this.fx, `gift:${gift}:${size}`, (parent) => {
-      const item = node(parent, 0, 0);
-      label(item, gift, 0, 0, size);
-      return item;
-    }, this.position(seat), this.position(targetSeat), 0.85);
+  private bubblePos(seat: number, wide: boolean, dx: number, dy: number): [number, number] {
+    const { x, y, side } = this.slot(seat);
+    if (side === 'self') return [x, y + (wide ? 82 : 98)];
+    if (side === 'top') return [x + (wide ? 78 : 92), y - (wide ? 8 : 10)];
+    return [side === 'right' ? x - dx : x + dx, y + dy];
   }
 
-  private showEmoji(seat: number, emoji: string, chat = false) {
-    if (document.hidden) return;
+  private drawBubbleTail(
+    parent: Node,
+    seat: number,
+    halfW: number,
+    halfH: number,
+    yOffset: number,
+    hex: string,
+    border: string,
+  ) {
+    const { side } = this.slot(seat);
+    const tail = node(parent, 0, 0).addComponent(Graphics);
+    tail.fillColor = color(hex, 246);
+    tail.strokeColor = color(border, 235);
+    tail.lineWidth = 2;
+    if (side === 'self') {
+      tail.moveTo(-7, -(halfH - 2));
+      tail.lineTo(0, -(halfH + 10));
+      tail.lineTo(7, -(halfH - 2));
+    } else {
+      const dir = side === 'right' ? 1 : -1;
+      tail.moveTo(dir * (halfW - 2), yOffset + 7);
+      tail.lineTo(dir * (halfW + 10), yOffset);
+      tail.lineTo(dir * (halfW - 2), yOffset - 7);
+    }
+    tail.close();
+    tail.fill();
+    tail.stroke();
+  }
+
+  private showGift(seat: number, targetSeat: number, id: number) {
+    const gift = GIFTS[id];
+    if (!gift || document.hidden) return;
     const wide = this.isWide();
-    const { x, y, side } = this.slot(seat);
-    const dx = chat ? (wide ? 98 : 116) : (wide ? 56 : 68);
-    const bx = side === 'right' ? x - dx : x + dx;
-    const by = y + (wide ? 44 : 54);
-    const bubble = chat
-      ? rect(this.fx, bx, by, wide ? 156 : 184, wide ? 54 : 66, '#fdfaf0', 22, 250, THEME.gold, 3)
-      : circle(this.fx, bx, by, wide ? 32 : 40, '#fdfaf0', 250, THEME.gold, 3);
-    if (chat) label(bubble, emoji, 0, 0, wide ? 22 : 26, THEME.bgDeep, { bold: true });
-    else label(bubble, emoji, 0, -2, wide ? 36 : 46);
-    bubble.setScale(0.2, 0.2, 1);
+    const radius = wide ? 26 : 32;
+    if (reducedMotion()) {
+      const [bx, by] = this.bubblePos(targetSeat, wide, wide ? 58 : 70, wide ? 40 : 50);
+      const badgeBox = circle(this.fx, bx, by, wide ? 32 : 40, '#0b2b20', 244, gift.accent, 2.5);
+      drawGift(badgeBox, id, 0, 0, wide ? 22 : 27);
+      tween(badgeBox).delay(1.4).call(() => {
+        if (badgeBox.isValid) badgeBox.destroy();
+      }).start();
+      return;
+    }
+    const duration = 0.62;
+    fly(
+      this.fx,
+      `gift:${id}:${radius}`,
+      (parent) => drawGift(parent, id, 0, 0, radius),
+      this.position(seat),
+      this.position(targetSeat),
+      duration,
+      0,
+      () => sfx.play('flip'),
+      gift.spin,
+    );
+    tween(this.fx)
+      .delay(duration)
+      .call(() => {
+        if (!isValid(this.fx, true) || document.hidden) return;
+        const to = this.position(targetSeat);
+        this.pulseSeat(targetSeat, gift.accent, 0.55);
+        this.burstSparkles(to[0], to[1], id === 2 ? 10 : 8, gift.accent);
+        sfx.play(gift.sfx);
+        const pop = drawGift(this.fx, id, to[0], to[1], radius);
+        pop.setScale(0.55, 0.55, 1);
+        const op = setOpacity(pop, 255);
+        tween(pop)
+          .to(0.14, { scale: new Vec3(1.22, 1.22, 1) }, { easing: 'backOut' })
+          .to(0.1, { scale: new Vec3(1, 1, 1) })
+          .delay(0.42)
+          .by(0.26, { position: new Vec3(0, 14, 0) }, { easing: 'quadOut' })
+          .call(() => {
+            if (pop.isValid) pop.destroy();
+          })
+          .start();
+        tween(op).delay(0.66).to(0.26, { opacity: 0 }).start();
+      })
+      .start();
+  }
+
+  private showExpression(seat: number, id: number) {
+    if (document.hidden) return;
+    const expr = EXPRESSIONS[Math.abs(id) % EXPRESSIONS.length];
+    const wide = this.isWide();
+    const bubbleR = wide ? 38 : 46;
+    const [bx, by] = this.bubblePos(seat, wide, wide ? 64 : 78, wide ? 42 : 52);
+
+    const bubble = node(this.fx, bx, by, bubbleR * 2, bubbleR * 2, `bubble:expr:${expr.key}`);
+    const shadow = node(bubble, 0, -4).addComponent(Graphics);
+    shadow.fillColor = color('#000000', 85);
+    shadow.circle(0, 0, bubbleR + 2);
+    shadow.fill();
+    this.drawBubbleTail(bubble, seat, bubbleR - 1, bubbleR - 1, -bubbleR * 0.25, '#0b2b20', expr.accent);
+    circle(bubble, 0, 0, bubbleR, '#0b2b20', 244, expr.accent, 2.5);
+    const face = drawExpression(bubble, expr.id, 0, wide ? 4 : 5, wide ? 27 : 33);
+    badge(bubble, expr.label, 0, -(bubbleR - 4), {
+      fill: THEME.bgDeep,
+      textFill: expr.accent,
+      border: expr.accent,
+      size: wide ? 12 : 14,
+      width: wide ? 48 : 56,
+      height: wide ? 19 : 22,
+      alpha: 245,
+    });
+
+    sfx.play(expr.sfx);
+    if (reducedMotion()) {
+      tween(bubble).delay(1.85).call(() => {
+        if (bubble.isValid) bubble.destroy();
+      }).start();
+      return;
+    }
+
+    if (expr.motion === 'bounce' || expr.motion === 'pulse' || expr.motion === 'float') {
+      this.burstSparkles(bx, by, 6, expr.accent);
+    } else if (expr.motion === 'shake') {
+      this.pulseSeat(seat, expr.accent, 0.48);
+    }
+
+    bubble.setScale(0.22, 0.22, 1);
     const op = setOpacity(bubble, 255);
     tween(bubble)
-      .to(0.24, { scale: new Vec3(1.08, 1.08, 1) }, { easing: 'backOut' })
-      .to(0.12, { scale: new Vec3(1, 1, 1) })
-      .delay(1.2)
-      .by(0.35, { position: new Vec3(0, 24, 0) }, { easing: 'quadOut' })
-      .call(() => bubble.destroy())
+      .to(0.2, { scale: new Vec3(1.1, 1.1, 1) }, { easing: 'backOut' })
+      .to(0.1, { scale: new Vec3(1, 1, 1) })
+      .delay(1.25)
+      .by(0.32, { position: new Vec3(0, 22, 0) }, { easing: 'quadOut' })
+      .call(() => {
+        if (bubble.isValid) bubble.destroy();
+      })
       .start();
-    tween(op).delay(1.56).to(0.35, { opacity: 0 }).start();
+    tween(op).delay(1.55).to(0.32, { opacity: 0 }).start();
+
+    switch (expr.motion) {
+      case 'bounce':
+        tween(face)
+          .delay(0.22)
+          .by(0.12, { position: new Vec3(0, 8, 0) }, { easing: 'quadOut' })
+          .by(0.12, { position: new Vec3(0, -8, 0) }, { easing: 'quadIn' })
+          .by(0.1, { position: new Vec3(0, 5, 0) }, { easing: 'quadOut' })
+          .by(0.1, { position: new Vec3(0, -5, 0) }, { easing: 'quadIn' })
+          .start();
+        break;
+      case 'chuckle':
+        tween(face)
+          .delay(0.2)
+          .repeat(
+            4,
+            tween(face)
+              .by(0.075, { position: new Vec3(0, 4, 0), angle: 4 })
+              .by(0.075, { position: new Vec3(0, -4, 0), angle: -4 }),
+          )
+          .start();
+        break;
+      case 'tilt':
+        tween(face)
+          .delay(0.2)
+          .to(0.22, { angle: -10, scale: new Vec3(1.06, 1.06, 1) }, { easing: 'backOut' })
+          .delay(0.45)
+          .to(0.2, { angle: 6 })
+          .to(0.18, { angle: 0, scale: new Vec3(1, 1, 1) })
+          .start();
+        break;
+      case 'shiver':
+        tween(face)
+          .delay(0.2)
+          .repeat(
+            5,
+            tween(face)
+              .by(0.06, { position: new Vec3(-2.5, -1, 0) })
+              .by(0.06, { position: new Vec3(5, 0, 0) })
+              .by(0.06, { position: new Vec3(-2.5, 1, 0) }),
+          )
+          .start();
+        break;
+      case 'shake':
+        tween(face)
+          .delay(0.18)
+          .repeat(
+            4,
+            tween(face)
+              .by(0.055, { position: new Vec3(-4.5, 0, 0), angle: -5 })
+              .by(0.055, { position: new Vec3(9, 0, 0), angle: 10 })
+              .by(0.055, { position: new Vec3(-4.5, 0, 0), angle: -5 }),
+          )
+          .start();
+        break;
+      case 'curious':
+        tween(face)
+          .delay(0.2)
+          .to(0.25, { angle: 11, position: new Vec3(2, 5, 0) }, { easing: 'sineInOut' })
+          .delay(0.45)
+          .to(0.25, { angle: -4, position: new Vec3(0, 5, 0) }, { easing: 'sineInOut' })
+          .to(0.2, { angle: 0 })
+          .start();
+        break;
+      case 'pulse':
+        tween(face)
+          .delay(0.2)
+          .repeat(
+            3,
+            tween(face)
+              .to(0.15, { scale: new Vec3(1.13, 1.13, 1) }, { easing: 'quadOut' })
+              .to(0.15, { scale: new Vec3(1, 1, 1) }, { easing: 'quadIn' }),
+          )
+          .start();
+        break;
+      case 'float':
+        tween(face)
+          .delay(0.2)
+          .by(0.42, { position: new Vec3(0, 6, 0), angle: 4 }, { easing: 'sineInOut' })
+          .by(0.42, { position: new Vec3(0, -6, 0), angle: -8 }, { easing: 'sineInOut' })
+          .to(0.22, { angle: 0 })
+          .start();
+        break;
+    }
+  }
+
+  private showChatBubble(seat: number, text: string) {
+    if (document.hidden) return;
+    const wide = this.isWide();
+    const w = Math.max(wide ? 128 : 156, Math.min(wide ? 220 : 250, text.length * (wide ? 24 : 29) + 40));
+    const h = wide ? 50 : 62;
+    const [bx, by] = this.bubblePos(seat, wide, wide ? 64 + w / 2 - 20 : 72 + w / 2 - 20, wide ? 42 : 52);
+    const bubble = node(this.fx, bx, by, w, h, 'bubble:chat');
+    this.drawBubbleTail(bubble, seat, w / 2 - 1, h / 2 - 1, -h * 0.16, '#fdfaf0', THEME.gold);
+    rect(bubble, 0, 0, w, h, '#fdfaf0', 22, 250, THEME.gold, 2.5);
+    label(bubble, text, 0, 0, wide ? 21 : 25, THEME.bgDeep, { bold: true, maxWidth: w - 24 });
+    sfx.play('tap');
+    if (reducedMotion()) {
+      tween(bubble).delay(1.85).call(() => {
+        if (bubble.isValid) bubble.destroy();
+      }).start();
+      return;
+    }
+    bubble.setScale(0.24, 0.24, 1);
+    const op = setOpacity(bubble, 255);
+    tween(bubble)
+      .to(0.22, { scale: new Vec3(1.06, 1.06, 1) }, { easing: 'backOut' })
+      .to(0.1, { scale: new Vec3(1, 1, 1) })
+      .delay(1.25)
+      .by(0.32, { position: new Vec3(0, 22, 0) }, { easing: 'quadOut' })
+      .call(() => {
+        if (bubble.isValid) bubble.destroy();
+      })
+      .start();
+    tween(op).delay(1.56).to(0.32, { opacity: 0 }).start();
   }
 }
