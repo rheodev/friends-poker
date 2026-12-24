@@ -22,6 +22,7 @@ function createHoldemTable(
     randomInt?: (max: number) => number;
     onMessage?: (message: Sent) => void;
     saveHand?: (hand: HandRecord) => void;
+    rules?: HoldemRules;
   } = {},
 ) {
   const clock = new FakeClock();
@@ -33,6 +34,7 @@ function createHoldemTable(
   };
   const timings = { ...DEFAULT_TIMINGS, ...options.timings };
   const table = new HoldemTable({
+    ...options.rules,
     code: '654321',
     host: player(0),
     totalHands: options.totalHands ?? 10,
@@ -177,8 +179,13 @@ describe('holdem table scenarios', () => {
   });
 });
 
+type HoldemRules = { bigBlind?: number; buyInBB?: number; runTwice?: boolean; baseStake?: number };
+
 /** Plays one Hold'em room to its end with chaotic bots and checks every invariant. */
-function playHoldemRoom(room: number) {
+function playHoldemRoom(room: number, rules: HoldemRules = {}) {
+  const { bigBlind = 2, buyInBB = 100, runTwice = false, baseStake = 1 } = rules;
+  const buyIn = bigBlind * buyInBB;
+  const chips = new Map<string, { stack: number; rebuys: number }>();
   const rand = random(room * 13 + 7);
   const chance = (percent: number) => rand(100) < percent;
   const db = openDatabase(':memory:');
@@ -191,6 +198,7 @@ function playHoldemRoom(room: number) {
   const players = 2 + rand(5);
 
   const t = createHoldemTable({
+    rules,
     players,
     totalHands: 20,
     randomInt: rand,
@@ -204,7 +212,7 @@ function playHoldemRoom(room: number) {
     },
   });
 
-  const stats = { showdowns: 0, allins: 0, sidePots: 0, rejected: 0 };
+  const stats = { showdowns: 0, allins: 0, sidePots: 0, rejected: 0, splits: 0 };
   let checkedHands = 0;
   const owned = new Map<number, Map<string, Card[]>>();
   const settledByHand = new Map<number, any>();
@@ -222,8 +230,10 @@ function playHoldemRoom(room: number) {
   const audit = () => {
     const pub = t.state();
     const publicJson = JSON.stringify(pub);
-    expect(publicJson).not.toMatch(/"(cards|suit|rank|hands|runout)"/);
+    expect(publicJson).not.toMatch(/"(cards|suit|rank|hands|runout2?)"/);
     expect([0, 3, 4, 5]).toContain(pub.board.length);
+    expect([0, pub.board.length]).toContain(pub.board2.length);
+    if (!runTwice) expect(pub.board2).toEqual([]);
 
     for (const p of pub.players) {
       expect(p.stack).toBeGreaterThanOrEqual(0);
@@ -243,6 +253,14 @@ function playHoldemRoom(room: number) {
         settledByHand.set(pub.handNo, m);
         if (m.payload.hands.length) stats.showdowns++;
         if (m.payload.pots && m.payload.pots.length > 1) stats.sidePots++;
+        if (m.payload.runs) {
+          stats.splits++;
+          const amounts = m.payload.runs.flatMap((run: any) => run.pots.map((pot: any) => pot.amount));
+          expect(amounts.reduce((a: number, b: number) => a + b, 0)).toBe(m.payload.pot);
+          if (pub.phase === 'SETTLING') {
+            expect(m.payload.runs.map((run: any) => run.board.map(encodeCard))).toEqual([pub.board, pub.board2]);
+          }
+        }
       } else {
         expect(m.to).toBeNull();
         expect(JSON.stringify(m.payload)).not.toMatch(/"(cards|suit|hands)"/);
@@ -260,8 +278,25 @@ function playHoldemRoom(room: number) {
         .flatMap((a: any) => a.cards.map(encodeCard));
 
       // Board in public state only contains dealt community cards (no future runout cards).
+      const dealtBoard2 = saved.actions
+        .filter((a: any) => a.type === 'street' && a.cards2)
+        .flatMap((a: any) => a.cards2.map(encodeCard));
       if (pub.handNo === saved.handNo) {
         expect(pub.board).toEqual(dealtBoard);
+        if (pub.board2.length || dealtBoard2.length) {
+          const shared = dealtBoard.slice(0, dealtBoard.length - dealtBoard2.length);
+          expect(pub.board2).toEqual([...shared, ...dealtBoard2]);
+        }
+      }
+
+      for (const score of saved.scores) {
+        const held = chips.get(score.playerId) ?? { stack: buyIn, rebuys: 0 };
+        if (held.stack === 0) {
+          held.stack = buyIn;
+          held.rebuys++;
+        }
+        held.stack += score.delta / baseStake;
+        chips.set(score.playerId, held);
       }
 
       // Every player who received hole cards only received their own.
@@ -291,6 +326,13 @@ function playHoldemRoom(room: number) {
           expect(shown.cards).toEqual(cardsOf(shown.seat));
         }
         settledByHand.delete(saved.handNo);
+      }
+    }
+
+    if (pub.phase === 'SETTLING') {
+      for (const p of pub.players) {
+        const held = chips.get(p.playerId);
+        expect(p.stack).toBe(buyIn * (1 + (held?.rebuys ?? 0)) + p.score / baseStake);
       }
     }
 
@@ -364,5 +406,23 @@ describe('holdem random bots', () => {
     expect(total.showdowns).toBeGreaterThan(0);
     expect(total.allins).toBeGreaterThan(0);
     expect(total.sidePots).toBeGreaterThan(0);
+  }, 300_000);
+
+  it.each([false, true])('keeps chips and scores balanced with random rules, run twice %s', (runTwice) => {
+    const rand = random(runTwice ? 101 : 57);
+    let hands = 0;
+    let splits = 0;
+    for (let room = 0; hands < 1_000; room++) {
+      const result = playHoldemRoom(room, {
+        runTwice,
+        bigBlind: [2, 4, 10][rand(3)],
+        buyInBB: [50, 100, 200][rand(3)],
+        baseStake: [1, 2, 5, 10][rand(4)],
+      });
+      hands += result.hands;
+      splits += result.splits;
+    }
+    if (runTwice) expect(splits).toBeGreaterThan(100);
+    else expect(splits).toBe(0);
   }, 300_000);
 });

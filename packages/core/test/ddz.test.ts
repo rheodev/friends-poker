@@ -3,17 +3,23 @@ import {
   analyzeDdzCandidates,
   analyzeDdzPlay,
   applyDdzBid,
+  applyDdzDouble,
   applyDdzPass,
   applyDdzPlay,
+  applyDdzRob,
+  applyDdzShow,
   autoDdzAction,
   BIG_JOKER,
   canBeatDdz,
   createDdz,
   createDdzDeck,
   DDZ,
+  ddzCurrentMultiplier,
+  ddzPairMultiplier,
   decodeCard,
   encodeCard,
   findDdzBeatingPlays,
+  finishDdzDoubling,
   GameError,
   shuffleDeck,
   SMALL_JOKER,
@@ -273,5 +279,134 @@ describe('ddz state machine', () => {
       const sum = Object.values(state.result.deltas).reduce((a, b) => a + b, 0);
       expect(sum).toBe(0);
     }
+  });
+});
+
+describe('ddz rob bidding', () => {
+  const start = (redealCount = 0) =>
+    createDdz({ seats: [0, 1, 2], firstBidderSeat: 2, deck: createDdzDeck(), mode: 'rob', redealCount }).state;
+
+  it.each([
+    { choices: [true, false, false], seats: [2, 0, 1], landlord: 2, count: 0 },
+    { choices: [true, true, false, false], seats: [2, 0, 1, 2], landlord: 0, count: 1 },
+    { choices: [true, true, true, false], seats: [2, 0, 1, 2], landlord: 1, count: 2 },
+    { choices: [true, true, false, true], seats: [2, 0, 1, 2], landlord: 2, count: 2 },
+    { choices: [true, true, true, true], seats: [2, 0, 1, 2], landlord: 2, count: 3 },
+    { choices: [false, true, true, false], seats: [2, 0, 1, 0], landlord: 1, count: 1 },
+    { choices: [false, false, true], seats: [2, 0, 1], landlord: 1, count: 0 },
+  ])('assigns landlord $landlord with $count robs for $choices', ({ choices, seats, landlord, count }) => {
+    let state = start();
+    for (const [i, want] of choices.entries()) {
+      expect(state.stage).toBe('bidding');
+      expect(state.turnSeat).toBe(seats[i]);
+      state = applyDdzRob(state, seats[i], want).state;
+    }
+    expect(state).toMatchObject({ stage: 'playing', turnSeat: landlord, landlordSeat: landlord, highestBid: 1, robCount: count });
+    expect(state.players.find((p) => p.seat === landlord)?.cards).toHaveLength(20);
+  });
+
+  it('rejects the other bidding mode and denies a rob after passing on the call', () => {
+    const score = createDdz({ seats: [0, 1, 2], firstBidderSeat: 2, deck: createDdzDeck() }).state;
+    expect(() => applyDdzRob(score, 2, true)).toThrow('INVALID_ACTION');
+    let state = start();
+    expect(() => applyDdzBid(state, 2, 1)).toThrow('INVALID_ACTION');
+    state = applyDdzRob(state, 2, false).state;
+    state = applyDdzRob(state, 0, true).state;
+    expect(() => applyDdzRob(state, 2, true)).toThrow('NOT_YOUR_TURN');
+    expect(autoDdzAction(state)).toEqual({ type: 'rob', want: false });
+  });
+
+  it.each([0, 1, 2])('redeals or forces the first bidder after everyone declines, redeals=%i', (count) => {
+    let applied = applyDdzRob(start(count), 2, false);
+    applied = applyDdzRob(applied.state, 0, false);
+    applied = applyDdzRob(applied.state, 1, false);
+    if (count < 2) {
+      expect(applied.events).toContainEqual({ type: 'redeal', count: count + 1 });
+      expect(applied.state).toMatchObject({ landlordSeat: -1, robCount: 0 });
+    } else {
+      expect(applied.events).toContainEqual(expect.objectContaining({ type: 'landlord', seat: 2, forced: true }));
+      expect(applied.state).toMatchObject({ stage: 'playing', landlordSeat: 2, robCount: 0, highestBid: 1 });
+    }
+  });
+});
+
+describe('ddz doubling, showing and settlement', () => {
+  const start = (double: boolean, show: boolean) =>
+    applyDdzBid(createDdz({ seats: [0, 1, 2], firstBidderSeat: 0, deck: createDdzDeck(), double, show }).state, 0, 3).state;
+
+  it('accepts the three choices out of order, starting play only when all have chosen', () => {
+    const initial = start(true, true);
+    expect(initial).toMatchObject({ stage: 'doubling', landlordSeat: 0, turnSeat: -1, kittyRevealed: true });
+    expect(autoDdzAction(initial)).toEqual({ type: 'double', factor: 1 });
+    expect(() => applyDdzShow(initial, 0)).toThrow('INVALID_ACTION');
+    expect(() => applyDdzPlay(initial, 0, [initial.players[0].cards[0]])).toThrow('INVALID_ACTION');
+    expect(() => applyDdzDouble(initial, 1, 3 as 2)).toThrow('INVALID_DOUBLE');
+    let state = applyDdzDouble(initial, 2, 4).state;
+    expect(() => applyDdzDouble(state, 2, 1)).toThrow('INVALID_DOUBLE');
+    state = applyDdzDouble(state, 0, 2).state;
+    expect(state).toMatchObject({ stage: 'doubling', turnSeq: initial.turnSeq });
+    state = applyDdzDouble(state, 1, 1).state;
+    expect(state).toMatchObject({ stage: 'playing', turnSeat: 0, turnSeq: initial.turnSeq + 1 });
+    expect(state.players.map((p) => p.double)).toEqual([2, 1, 4]);
+    expect(() => applyDdzDouble(state, 1, 1)).toThrow('INVALID_ACTION');
+    expect(initial.players.map((p) => p.double)).toEqual([0, 0, 0]);
+  });
+
+  it('defaults only missing choices on timeout', () => {
+    const state = applyDdzDouble(start(true, false), 2, 4).state;
+    const finished = finishDdzDoubling(state);
+    expect(finished.events).toEqual([
+      { type: 'double', seat: 0, factor: 1 }, { type: 'double', seat: 1, factor: 1 },
+    ]);
+    expect(finished.state.players.map((p) => p.double)).toEqual([1, 1, 4]);
+    expect(finished.state).toMatchObject({ stage: 'playing', turnSeat: 0, turnSeq: state.turnSeq + 1 });
+  });
+
+  it('allows only the landlord before their first play, once and without using a turn', () => {
+    const state = start(false, true);
+    expect(() => applyDdzShow(start(false, false), 0)).toThrow('INVALID_ACTION');
+    expect(() => applyDdzShow(state, 1)).toThrow('INVALID_ACTION');
+    const shown = applyDdzShow(state, 0).state;
+    expect(shown).toMatchObject({ shown: true, turnSeat: 0, turnSeq: state.turnSeq });
+    expect(() => applyDdzShow(shown, 0)).toThrow('INVALID_ACTION');
+    let played = applyDdzPlay(state, 0, [state.players[0].cards[0]]).state;
+    expect(() => applyDdzShow(played, 0)).toThrow('INVALID_ACTION');
+    played = applyDdzPass(applyDdzPass(played, 1).state, 2).state;
+    expect(played.turnSeat).toBe(0);
+    expect(() => applyDdzShow(played, 0)).toThrow('INVALID_ACTION');
+  });
+
+  it.each([
+    { cap: 64, bombs: 0, b: 32, c: 8 },
+    { cap: 64, bombs: 2, b: 64, c: 32 },
+    { cap: 256, bombs: 4, b: 256, c: 128 },
+    { cap: 0, bombs: 4, b: 512, c: 128 },
+  ])('settles both farmer pairs independently (cap=$cap, prior bombs=$bombs)', ({ cap, bombs, b, c: second }) => {
+    let state = createDdz({ seats: [0, 1, 2], firstBidderSeat: 0, deck: createDdzDeck(), mode: 'rob', double: true, cap }).state;
+    for (const [seat, want] of [[0, true], [1, true], [2, false], [0, true]] as const) {
+      state = applyDdzRob(state, seat, want).state;
+    }
+    for (const [seat, factor] of [[1, 4], [0, 2], [2, 1]] as const) state = applyDdzDouble(state, seat, factor).state;
+    state.bombCount = bombs;
+    state.players[0].cards = [c(3)];
+    state.players[1].playCount = 1;
+    expect(ddzCurrentMultiplier(state)).toBe(second);
+    expect(ddzPairMultiplier(state, 1)).toBe(b);
+    expect(applyDdzPlay(state, 0, [c(3)]).state.result).toMatchObject({
+      multiplier: b, multipliers: { 1: b, 2: second }, deltas: { 0: b + second, 1: -b, 2: -second },
+    });
+  });
+
+  it('keeps a conservative uncapped worst hand (including spring and base stake) in int32', () => {
+    let state = createDdz({ seats: [0, 1, 2], firstBidderSeat: 0, deck: createDdzDeck(), mode: 'rob', double: true, show: true, cap: 0 }).state;
+    for (const seat of [0, 1, 2, 0]) state = applyDdzRob(state, seat, true).state;
+    for (const seat of [0, 1, 2]) state = applyDdzDouble(state, seat, 4).state;
+    state = applyDdzShow(state, 0).state;
+    // Upper bound: all twelve rank bombs and the rocket, even with spring.
+    state.bombCount = 12;
+    state.players[0].cards = [SMALL_JOKER, BIG_JOKER];
+    const result = applyDdzPlay(state, 0, state.players[0].cards).state.result!;
+    expect(result).toMatchObject({ spring: 'spring', multipliers: { 1: 4_194_304, 2: 4_194_304 } });
+    expect(result.deltas[0] * 10).toBeLessThanOrEqual(0x7fffffff);
   });
 });

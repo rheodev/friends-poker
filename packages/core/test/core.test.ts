@@ -15,6 +15,7 @@ import {
   type HandState,
   type Rank,
   type Suit,
+  zjhLevels,
 } from '../src';
 
 const SUITS: Record<string, Suit> = { s: 0, h: 1, c: 2, d: 3 };
@@ -189,6 +190,41 @@ describe('betting', () => {
     state = forfeit(state, 0).state;
     expect(state.result?.winners).toEqual([1]);
     expect(forfeit(state, 1).events).toEqual([]);
+  });
+});
+
+describe('limits', () => {
+  const limited = (options: { maxLevel?: number; maxRound?: number }) =>
+    createHand({
+      seats: [0, 1, 2],
+      dealerSeat: 0,
+      deck: [TRIPLE_A, PAIR, HIGH].flatMap(hand),
+      rule235: false,
+      ...options,
+    });
+
+  it('doubles the levels up to the cap', () => {
+    expect(zjhLevels(8)).toEqual([1, 2, 4, 8]);
+    expect(zjhLevels(16)).toEqual([1, 2, 4, 8, 16]);
+    expect(zjhLevels(32)).toEqual([1, 2, 4, 8, 16, 32]);
+  });
+
+  it('allows raising up to the cap and no further', () => {
+    expect(code(() => act(limited({}), { type: 'raise', level: 16 }))).toBe('INVALID_LEVEL');
+    let state = limited({ maxLevel: 32 });
+    expect(code(() => act(state, { type: 'raise', level: 64 }))).toBe('INVALID_LEVEL');
+    state = act(state, { type: 'raise', level: 32 });
+    expect(state.level).toBe(32);
+    expect(cost({ ...state, players: state.players.map((p) => ({ ...p, looked: true })) }, 2, 'compare'))
+      .toBe(128);
+  });
+
+  it('shows down after the chosen last round', () => {
+    let state = limited({ maxRound: 10 });
+    for (let i = 0; i < 29; i++) state = act(state, { type: 'call' });
+    expect([state.round, state.result]).toEqual([10, null]);
+    state = act(state, { type: 'call' });
+    expect(state.result?.reason).toBe('showdown');
   });
 });
 

@@ -24,6 +24,7 @@ function random(seed: number) {
 function createDdzTable(
   options: {
     players?: number;
+    ddzDouble?: boolean;
     totalHands?: number;
     timings?: Partial<Timings>;
     randomInt?: (max: number) => number;
@@ -43,6 +44,7 @@ function createDdzTable(
     code: '112233',
     host: player(0),
     totalHands: options.totalHands ?? 10,
+    ddzDouble: options.ddzDouble,
     timings,
     clock,
     randomInt: options.randomInt ?? (() => 0),
@@ -128,6 +130,39 @@ describe('ddz table scenarios', () => {
     expect(t.seat(0).trustee).toBe(false);
     expect(t.log.sent.slice(sentBefore).some((m) => m.to === 'p0' && m.type === 'hand')).toBe(true);
   });
+
+  it('uses one five-second deadline and defaults offline and timed-out players without erasing choices', () => {
+    const t = createDdzTable({ ddzDouble: true, timings: { deal: 1, kittyReveal: 10 } });
+    t.start();
+    t.table.leave('p2');
+    t.table.handle('p0', { type: 'bid', score: 3, turnSeq: t.state().turnSeq });
+    expect(t.state().phase).toBe('DEALING');
+    t.clock.advance(10);
+    const deadline = t.clock.now() + 5000;
+    expect(t.state()).toMatchObject({ phase: 'DOUBLING', turnSeat: -1, deadline });
+    expect(t.seat(2)).toMatchObject({ online: false, double: 1 });
+    t.clock.advance(4999);
+    t.table.handle('p0', { type: 'double', factor: 4 });
+    expect(t.state()).toMatchObject({ phase: 'DOUBLING', deadline });
+    expect(t.seat(1).double).toBe(0);
+    t.clock.advance(1);
+    expect(t.state()).toMatchObject({ phase: 'PLAYING', turnSeat: 0 });
+    expect(t.state().players.map((p) => p.double)).toEqual([4, 1, 1]);
+  });
+
+  it('defaults a player who disconnects during doubling and starts once the other choices are in', () => {
+    const t = createDdzTable({ ddzDouble: true, timings: { deal: 1, kittyReveal: 10 } });
+    t.start();
+    t.table.handle('p0', { type: 'bid', score: 3, turnSeq: t.state().turnSeq });
+    t.clock.advance(10);
+    t.table.handle('p0', { type: 'double', factor: 2 });
+    t.table.handle('p2', { type: 'double', factor: 4 });
+    t.table.leave('p1');
+    expect(t.state()).toMatchObject({ phase: 'PLAYING', turnSeat: 0 });
+    expect(t.state().players.map((p) => p.double)).toEqual([2, 1, 4]);
+    t.table.join(player(1));
+    expect(t.seat(1)).toMatchObject({ online: true, double: 1 });
+  });
 });
 
 describe('ddz random bots', () => {
@@ -136,17 +171,26 @@ describe('ddz random bots', () => {
     let handsDone = 0;
     let redeals = 0;
     let rooms = 0;
-    const timings = { ...DEFAULT_TIMINGS, deal: 1, redeal: 1, kittyReveal: 1, settle: 1, trustee: 1, reconnect: 10 };
+    const timings = { ...DEFAULT_TIMINGS, deal: 1, redeal: 1, kittyReveal: 1, settle: 1, trustee: 1, reconnect: 10, doubling: 5 };
 
     while (handsDone < TOTAL_HANDS) {
       rooms++;
+      const ddzMode = rng(2) ? 'rob' : 'score';
+      const ddzDouble = Boolean(rng(2));
+      const ddzShow = Boolean(rng(2));
+      const ddzCap = ([64, 256, 0] as const)[rng(3)];
+      const clock = new FakeClock();
       const handMap = new Map<string, Card[]>();
       const table = new DdzTable({
         code: '123456',
         host: player(0),
         totalHands: 20,
         timings,
-        clock: new FakeClock(),
+        clock,
+        ddzMode,
+        ddzDouble,
+        ddzShow,
+        ddzCap,
         randomInt: rng,
         io: {
           send: (id, type, payload: any) => {
@@ -158,13 +202,15 @@ describe('ddz random bots', () => {
           changed: () => {},
           saveHand: (hand) => {
             expect(hand.scores.reduce((s, x) => s + x.delta, 0)).toBe(0);
+            const landlord = hand.scores.find((p) => p.seat === hand.dealerSeat)!;
+            expect(hand.pot).toBe(Math.abs(landlord.delta));
             handsDone++;
           },
           ended: () => {},
           close: () => {},
         },
       });
-      const clock = (table as any).options.clock as FakeClock;
+      let shownHand = 0;
       for (let i = 0; i < 3; i++) table.join(player(i));
       table.handle('p1', { type: 'ready', value: true });
       table.handle('p2', { type: 'ready', value: true });
@@ -175,17 +221,37 @@ describe('ddz random bots', () => {
         const s = table.publicState();
         const json = JSON.stringify(s);
         expect(json).not.toMatch(/"(cards|suit|rank|hands|runout)"/);
+        for (const p of s.players) {
+          const shown = s.phase === 'PLAYING' && s.handNo === shownHand && p.seat === s.landlordSeat;
+          expect(p.open).toEqual(shown ? handMap.get(p.playerId)!.map(encodeCard) : []);
+        }
         if (s.phase === 'DEALING' || s.phase === 'SETTLING') {
           clock.advance(60);
+        } else if (s.phase === 'DOUBLING') {
+          if (rng(4) === 0) {
+            clock.advance(s.deadline - clock.now());
+          } else {
+            const pending = s.players.filter((p) => p.double === 0);
+            const factor = ([1, 2, 4] as const)[rng(3)];
+            table.handle(pending[rng(pending.length)].playerId, { type: 'double', factor });
+          }
         } else if (s.phase === 'BIDDING') {
           const p = s.players.find((x) => x.seat === s.turnSeat)!;
-          const choices = [0, 1, 2, 3].filter((b) => b === 0 || b > s.bid);
-          const score = choices[rng(choices.length)] as 0 | 1 | 2 | 3;
-          table.handle(p.playerId, { type: 'bid', turnSeq: s.turnSeq, score } as DdzCommand);
+          if (ddzMode === 'rob') {
+            table.handle(p.playerId, { type: 'rob', turnSeq: s.turnSeq, want: rng(3) !== 0 });
+          } else {
+            const choices = [0, 1, 2, 3].filter((b) => b === 0 || b > s.bid);
+            const score = choices[rng(choices.length)] as 0 | 1 | 2 | 3;
+            table.handle(p.playerId, { type: 'bid', turnSeq: s.turnSeq, score });
+          }
         } else if (s.phase === 'PLAYING') {
           const p = s.players.find((x) => x.seat === s.turnSeat)!;
           const myCards = handMap.get(p.playerId)!;
           expect(myCards).toHaveLength(p.cardCount);
+          if (ddzShow && p.seat === s.landlordSeat && p.cardCount === 20 && rng(2)) {
+            table.handle(p.playerId, { type: 'show', turnSeq: s.turnSeq });
+            shownHand = s.handNo;
+          }
           const isLead = s.lastPlaySeat === -1 || s.lastPlaySeat === p.seat;
           if (!isLead && rng(3) === 0) {
             table.handle(p.playerId, { type: 'pass', turnSeq: s.turnSeq });

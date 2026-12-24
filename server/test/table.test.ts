@@ -1,4 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { Client } from '@colyseus/sdk';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { startServer } from '../src/app';
 import { openDatabase } from '../src/db/index';
 import { createTable, player } from './helpers';
 
@@ -277,5 +282,87 @@ describe('emoji', () => {
     t.clock.advance(2_000);
     t.table.handle('p1', { type: 'emoji', id: 3 });
     expect(t.log.sent.filter((m) => m.type === 'emoji')).toHaveLength(2);
+  });
+});
+
+describe('room options over http', () => {
+  const port = 2900 + Math.floor(Math.random() * 90);
+  const base = `http://127.0.0.1:${port}`;
+  const dir = mkdtempSync(join(tmpdir(), 'fgf-options-'));
+  let app: Awaited<ReturnType<typeof startServer>>;
+  let token = '';
+
+  const post = async (path: string, body: object) => {
+    const response = await fetch(base + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: (await response.json()) as any };
+  };
+  /** Creates a room, joins it and returns its first public state and stored config. */
+  const open = async (options: object) => {
+    const created = await post('/api/rooms', { totalHands: 10, ...options });
+    expect(created.status).toBe(200);
+    const client = new Client(base);
+    client.auth.token = token;
+    const room = await client.joinById(created.body.roomId);
+    await vi.waitFor(() => expect((room.state as any).code).toBe(created.body.code));
+    const state = (room.state as any).toJSON();
+    await room.leave();
+    const row = app.db.raw.prepare('SELECT config FROM room WHERE id = ?').get(created.body.roomId);
+    return { state, config: JSON.parse((row as { config: string }).config) };
+  };
+
+  beforeAll(async () => {
+    app = await startServer({
+      port,
+      databasePath: join(dir, 'game.db'),
+      limits: { guests: 100, lookups: 100, rooms: 100, activeRooms: 100 },
+    });
+    token = (await post('/api/guest', { nickname: '房主', avatar: 1 })).body.token;
+  });
+  afterAll(async () => {
+    await app.server.gracefullyShutdown(false);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('gives an old request the old rules', async () => {
+    const { state, config } = await open({});
+    expect(state).toMatchObject({ baseStake: 1, totalHands: 10, maxLevel: 8, maxRound: 20 });
+    expect(config).toMatchObject({ maxLevel: 8, maxRound: 20, bigBlind: 2, ddzMode: 'score', ddzCap: 64 });
+  });
+
+  it('carries the chosen options to the table', async () => {
+    const { state, config } = await open({ totalHands: 30, baseStake: 10, maxLevel: 32, maxRound: 10 });
+    expect(state).toMatchObject({ totalHands: 30, baseStake: 10, maxLevel: 32, maxRound: 10 });
+    expect(config).toMatchObject({ totalHands: 30, baseStake: 10, maxLevel: 32, maxRound: 10 });
+  });
+
+  it('carries blinds and buy-in to the holdem table', async () => {
+    const plain = await open({ game: 'holdem' });
+    expect(plain.state).toMatchObject({ bigBlind: 2, buyIn: 200 });
+    const { state, config } = await open({ game: 'holdem', bigBlind: 10, buyInBB: 50 });
+    expect(state).toMatchObject({ bigBlind: 10, buyIn: 500 });
+    expect(state.players[0].stack).toBe(500);
+    expect(config).toMatchObject({ bigBlind: 10, buyInBB: 50 });
+  });
+
+  it('stores defaults for the options of other games', async () => {
+    const { config } = await open({ game: 'pdk', maxLevel: 32, bigBlind: 10, ddzMode: 'rob' });
+    expect(config).toMatchObject({ maxLevel: 8, bigBlind: 2, ddzMode: 'score' });
+  });
+
+  it.each([
+    { totalHands: 15 },
+    { baseStake: 20 },
+    { maxLevel: 64 },
+    { maxRound: 40 },
+    { game: 'holdem', bigBlind: 3 },
+    { game: 'holdem', buyInBB: 500 },
+    { game: 'ddz', ddzMode: 'other' },
+    { game: 'ddz', ddzCap: 128 },
+  ])('rejects %o', async (options) => {
+    expect((await post('/api/rooms', { totalHands: 10, ...options })).status).toBe(400);
   });
 });

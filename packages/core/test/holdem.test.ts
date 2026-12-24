@@ -247,6 +247,46 @@ describe('holdem blinds and order', () => {
   });
 });
 
+describe.each([4, 10])('holdem with big blind %i', (bigBlind) => {
+  const smallBlind = bigBlind / 2;
+  const start = (stacks: number[]) =>
+    createHoldem({
+      players: stacks.map((stack, seat) => ({ seat, stack })),
+      dealerSeat: 0,
+      deck: makeDeck(['As Ks', 'Qh Jd', 'Ts 9s'], '2c 7d 9h Jc Kd'),
+      bigBlind,
+    }).state;
+
+  it('posts the blinds and raises at least one big blind on every street', () => {
+    let state = start([500, 500, 500]);
+    expect(state.players.map((p) => p.streetBet)).toEqual([0, smallBlind, bigBlind]);
+    expect([state.currentBet, state.minRaise]).toEqual([bigBlind, bigBlind]);
+    expect(holdemOptions(state, 0).minRaiseTo).toBe(bigBlind * 2);
+    expect(code(() => act(state, { type: 'raise', amount: bigBlind * 2 - 1 }))).toBe(
+      'INVALID_AMOUNT',
+    );
+    state = act(state, { type: 'raise', amount: bigBlind * 5 });
+    state = act(state, { type: 'call' });
+    state = act(state, { type: 'call' });
+    state = advanceStreet(state).state;
+    expect(state.minRaise).toBe(bigBlind);
+    expect(holdemOptions(state, state.turnSeat).minRaiseTo).toBe(bigBlind);
+  });
+
+  it('handles short all-in blinds and raises', () => {
+    const short = start([500, smallBlind - 1, bigBlind - 1]);
+    expect(short.players.map((p) => p.status)).toEqual(['active', 'allin', 'allin']);
+    expect(holdemOptions(short, 0).callAmount).toBe(bigBlind);
+
+    // An all-in below a full raise does not reopen the betting for a player who already acted.
+    let state = start([500, bigBlind * 3 + 1, 500]);
+    state = act(state, { type: 'raise', amount: bigBlind * 3 });
+    state = act(state, { type: 'raise', amount: bigBlind * 3 + 1 });
+    state = act(state, { type: 'call' });
+    expect(holdemOptions(state, 0)).toMatchObject({ callAmount: 1, canRaise: false });
+  });
+});
+
 describe('holdem betting and raise reopening', () => {
   it('implements plan section 2.3 Example 1 (short all-in does not reopen)', () => {
     // 3 players: seat 0 (A, 200), seat 1 (B, 14), seat 2 (C, 200). Dealer = 0 -> A acts first preflop.
@@ -477,5 +517,127 @@ describe('holdem settlement, side pots, split pots and forfeit', () => {
     });
     expect(state.pot).toBe(4);
     expect(state.players.map((p) => p.stack)).toEqual([202, 198]);
+  });
+});
+
+describe('holdem run it twice', () => {
+  const boardA = '2c 5d 7h 9c Jd';
+  const boardB = 'Kd 3s 4h 8c Td';
+
+  function start(holes: string[], boards: string, stacks: number[], dealerSeat = 0, runTwice = true) {
+    return createHoldem({
+      players: stacks.map((stack, seat) => ({ seat, stack })),
+      dealerSeat,
+      deck: makeDeck(holes, boards),
+      runTwice,
+    }).state;
+  }
+
+  const runOut = (state: HoldemState) => {
+    while (!state.result) state = advanceStreet(state).state;
+    return state;
+  };
+
+  it('splits the whole board after a preflop all-in, the first board taking the odd chip', () => {
+    let state = start(['As Ah', '2s 3h', 'Ks Kh'], `${boardA} ${boardB}`, [100, 200, 100]);
+    state = act(state, { type: 'raise', amount: 100 });
+    state = act(state, { type: 'fold' });
+    const revealed = applyHoldem(state, 2, { type: 'call' });
+    expect(revealed.events.some((e) => e.type === 'reveal')).toBe(true);
+    expect([revealed.state.splitFrom, revealed.state.board2]).toEqual([0, []]);
+
+    const flop = advanceStreet(revealed.state);
+    expect(flop.events[0]).toEqual({
+      type: 'street',
+      street: 'flop',
+      cards: cards(boardA).slice(0, 3),
+      cards2: cards(boardB).slice(0, 3),
+    });
+    state = runOut(flop.state);
+    expect(state.board).toEqual(cards(boardA));
+    expect(state.board2).toEqual(cards(boardB));
+    expect(state.result!.pots).toEqual([{ amount: 201, winners: [0, 2] }]);
+    expect(state.result!.runs).toEqual([
+      { board: cards(boardA), pots: [{ amount: 101, winners: [0] }] },
+      { board: cards(boardB), pots: [{ amount: 100, winners: [2] }] },
+    ]);
+    expect(state.result!.deltas).toEqual({ 0: 1, 1: -1, 2: 0 });
+  });
+
+  it.each([
+    { street: 'flop', shared: 3 },
+    { street: 'turn', shared: 4 },
+  ])('shares the cards already dealt after a $street all-in', ({ street, shared }) => {
+    let state = start(['As Ah', 'Ks Kh'], `${boardA} ${boardB}`, [200, 200]);
+    state = act(state, { type: 'call' });
+    state = act(state, { type: 'check' });
+    state = advanceStreet(state).state;
+    while (state.street !== street) {
+      state = act(state, { type: 'check' });
+      state = act(state, { type: 'check' });
+      state = advanceStreet(state).state;
+    }
+    state = act(state, { type: 'raise', amount: 198 });
+    state = act(state, { type: 'call' });
+    expect(state.splitFrom).toBe(shared);
+    expect(state.board2).toEqual(state.board);
+
+    state = runOut(state);
+    expect(state.board).toEqual(cards(boardA));
+    expect(state.board2).toEqual([...cards(boardA).slice(0, shared), ...cards(boardB).slice(shared)]);
+    expect(state.result!.runs).toHaveLength(2);
+    expect(Object.values(state.result!.deltas).reduce((a, b) => a + b)).toBe(0);
+  });
+
+  it('can give each board and each side pot a different winner', () => {
+    let state = start(['As Ah', 'Ks Kh', 'Qs Qh'], `${boardA} Qd 3s 4h 8c Td`, [50, 120, 200], 2);
+    state = act(state, { type: 'raise', amount: 200 });
+    state = act(state, { type: 'call' });
+    state = runOut(act(state, { type: 'call' }));
+    expect(state.result!.pots).toEqual([
+      { amount: 150, winners: [0, 2] },
+      { amount: 140, winners: [1, 2] },
+    ]);
+    expect(state.result!.runs!.map((run) => run.pots)).toEqual([
+      [{ amount: 75, winners: [0] }, { amount: 70, winners: [1] }],
+      [{ amount: 75, winners: [2] }, { amount: 70, winners: [2] }],
+    ]);
+    expect(state.result!.deltas).toEqual({ 0: 25, 1: -50, 2: 25 });
+  });
+
+  it('keeps one board for a river all-in, a hand won by folding, or when turned off', () => {
+    let state = start(['As Ah', 'Ks Kh'], `${boardA} ${boardB}`, [200, 200]);
+    state = act(state, { type: 'call' });
+    state = act(state, { type: 'check' });
+    for (let street = 0; street < 3; street++) {
+      state = advanceStreet(state).state;
+      if (state.street === 'river') break;
+      state = act(state, { type: 'check' });
+      state = act(state, { type: 'check' });
+    }
+    state = act(state, { type: 'raise', amount: 198 });
+    state = act(state, { type: 'call' });
+    expect([state.result?.reason, state.result?.runs, state.board2]).toEqual(['showdown', undefined, []]);
+
+    let folded = start(['As Ah', 'Ks Kh'], `${boardA} ${boardB}`, [200, 200]);
+    folded = act(folded, { type: 'raise', amount: 200 });
+    folded = act(folded, { type: 'fold' });
+    expect([folded.result?.reason, folded.result?.runs]).toEqual(['last', undefined]);
+
+    let off = start(['As Ah', 'Ks Kh'], `${boardA} ${boardB}`, [200, 200], 0, false);
+    off = act(off, { type: 'raise', amount: 200 });
+    off = runOut(act(off, { type: 'call' }));
+    expect([off.result!.runs, off.board2]).toEqual([undefined, []]);
+  });
+
+  it('keeps the second runout clear of the hole cards and the first board', () => {
+    const state = createHoldem({
+      players: [0, 1, 2, 3, 4, 5].map((seat) => ({ seat, stack: 200 })),
+      dealerSeat: 0,
+      deck: createDeck(),
+      runTwice: true,
+    }).state;
+    const used = [...state.players.flatMap((p) => p.cards), ...state.runout, ...state.runout2];
+    expect(new Set(used.map(encodeCard)).size).toBe(22);
   });
 });

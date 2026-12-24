@@ -5,6 +5,7 @@ import {
   LEVELS,
   MAX_ROUND,
   MAX_SEATS,
+  zjhLevels,
   type Action,
   type Card,
   type HandCards,
@@ -37,6 +38,8 @@ export interface HandState {
   level: number;
   pot: number;
   rule235: boolean;
+  maxLevel: number;
+  maxRound: number;
   result: HandResult | null;
 }
 
@@ -63,8 +66,11 @@ export function createHand(options: {
   deck: Card[];
   rule235: boolean;
   turnSeq?: number;
+  maxLevel?: number;
+  maxRound?: number;
 }): HandState {
   const { seats, dealerSeat, deck, rule235, turnSeq = 1 } = options;
+  const { maxLevel = LEVELS[LEVELS.length - 1], maxRound = MAX_ROUND } = options;
   const players = [...seats]
     .sort((a, b) => a - b)
     .map<HandPlayer>((seat, i) => ({
@@ -85,6 +91,8 @@ export function createHand(options: {
     level: LEVELS[0],
     pot: players.length * ANTE,
     rule235,
+    maxLevel,
+    maxRound,
     result: null,
   };
 }
@@ -131,7 +139,7 @@ function advance(state: HandState, events: HandEvent[]) {
 
   const next = nextSeat(alive, state.turnSeat);
   if (distance(state.turnSeat, state.firstSeat) <= distance(state.turnSeat, next)) {
-    if (state.round === MAX_ROUND) return finish(state, 'showdown', events);
+    if (state.round === state.maxRound) return finish(state, 'showdown', events);
     state.round++;
   }
   state.turnSeat = next;
@@ -164,7 +172,7 @@ export function applyAction(current: HandState, seat: number, action: Action): A
       events.push({ type: 'call', seat, amount: pay(cost(state, seat, 'call')), level: state.level });
       break;
     case 'raise':
-      if (!LEVELS.includes(action.level) || action.level <= state.level) {
+      if (!zjhLevels(state.maxLevel).includes(action.level) || action.level <= state.level) {
         throw new GameError('INVALID_LEVEL');
       }
       state.level = action.level;

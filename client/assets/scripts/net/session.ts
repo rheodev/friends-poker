@@ -1,5 +1,12 @@
 import { sys } from 'cc';
-import { isGameType, type GameType } from '../shared/protocol';
+import {
+  DEFAULT_RULES,
+  GAME_RULES,
+  gameRules,
+  isGameType,
+  type GameType,
+  type RoomRules,
+} from '../shared/protocol';
 
 /** `8123` is the local static server used during development. */
 export const SERVER =
@@ -87,19 +94,82 @@ export async function login(nickname: string, avatar: number): Promise<Profile> 
   return profile;
 }
 
-export interface RoomConfig {
+export const CHOICES = {
+  totalHands: [5, 10, 20, 30],
+  baseStake: [1, 2, 5, 10],
+  turnSeconds: [10, 20, 30],
+  rule235: [false, true],
+  maxLevel: [8, 16, 32],
+  maxRound: [10, 20, 30],
+  bigBlind: [2, 4, 10],
+  buyInBB: [50, 100, 200],
+  runTwice: [false, true],
+  ddzMode: ['score', 'rob'],
+  ddzDouble: [false, true],
+  ddzShow: [false, true],
+  ddzCap: [64, 256, 0],
+} as const;
+
+export interface RoomConfig extends RoomRules {
   game: GameType;
-  totalHands: 5 | 10 | 20;
-  baseStake: 1 | 2 | 5;
+  totalHands: 5 | 10 | 20 | 30;
+  baseStake: 1 | 2 | 5 | 10;
   turnSeconds: 10 | 20 | 30;
   rule235: boolean;
+}
+
+const optionsKey = (game: GameType) => `fgf.options.${game}`;
+const optionNames = (game: GameType) => [
+  'totalHands',
+  'baseStake',
+  'turnSeconds',
+  ...(game === 'zjh' ? ['rule235'] : []),
+  ...GAME_RULES[game],
+] as (keyof typeof CHOICES)[];
+
+/** The last choices made for one game; anything no longer offered falls back to the default. */
+export function loadOptions(game: GameType): RoomConfig {
+  const config: RoomConfig = {
+    ...DEFAULT_RULES,
+    game,
+    totalHands: 10,
+    baseStake: 1,
+    turnSeconds: 20,
+    rule235: false,
+  };
+  let saved: any = null;
+  try {
+    saved = JSON.parse(sys.localStorage.getItem(optionsKey(game)) || 'null');
+  } catch {
+    // A damaged entry is the same as none.
+  }
+  for (const name of optionNames(game)) {
+    if ((CHOICES[name] as readonly unknown[]).indexOf(saved?.[name]) >= 0) {
+      (config as any)[name] = saved[name];
+    }
+  }
+  return config;
+}
+
+export function saveOptions(config: RoomConfig) {
+  const chosen: Record<string, unknown> = {};
+  for (const name of optionNames(config.game)) chosen[name] = config[name];
+  sys.localStorage.setItem(optionsKey(config.game), JSON.stringify(chosen));
 }
 
 /** Kept until a creation is confirmed, so trying again after a lost answer finds the same room. */
 let unconfirmed: { config: string; requestId: string } | null = null;
 
-export async function createRoom({ game, totalHands, baseStake, turnSeconds, rule235 }: RoomConfig) {
-  const body = { game, totalHands, baseStake, turnSeconds, rule235: game === 'zjh' && rule235 };
+export async function createRoom(options: RoomConfig) {
+  const { game, totalHands, baseStake, turnSeconds, rule235 } = options;
+  const body = {
+    game,
+    totalHands,
+    baseStake,
+    turnSeconds,
+    rule235: game === 'zjh' && rule235,
+    ...gameRules(game, options),
+  };
   const config = JSON.stringify(body);
   if (unconfirmed?.config !== config) {
     // crypto.randomUUID is missing on plain-HTTP LAN addresses.

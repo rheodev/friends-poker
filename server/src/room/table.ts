@@ -1,6 +1,7 @@
 import {
   applyAction,
   createHand,
+  DEFAULT_RULES,
   forfeit,
   GameError,
   nextSeat,
@@ -32,16 +33,22 @@ export type Command = LobbyCommand | ZjhPlayCommand;
 
 export interface TableOptions extends BaseTableOptions {
   rule235: boolean;
+  maxLevel?: number;
+  maxRound?: number;
 }
 
 export class Table extends BaseTable<ZjhPlayCommand> {
   private readonly rule235: boolean;
+  private readonly maxLevel: number;
+  private readonly maxRound: number;
   private hand: HandState | null = null;
   private lastWinner: number | null = null;
 
   constructor(options: TableOptions) {
     super(options);
     this.rule235 = options.rule235;
+    this.maxLevel = options.maxLevel ?? DEFAULT_RULES.maxLevel;
+    this.maxRound = options.maxRound ?? DEFAULT_RULES.maxRound;
   }
 
   protected pickDealer(seats: number[]): number {
@@ -58,6 +65,8 @@ export class Table extends BaseTable<ZjhPlayCommand> {
       deck: shuffle(this.options.randomInt),
       rule235: this.rule235,
       turnSeq: this.turnSeq + 1,
+      maxLevel: this.maxLevel,
+      maxRound: this.maxRound,
     });
     this.turnSeq = this.hand.turnSeq;
     this.phase = 'DEALING';
@@ -109,6 +118,8 @@ export class Table extends BaseTable<ZjhPlayCommand> {
     return {
       game: 'zjh',
       rule235: this.rule235,
+      maxLevel: this.maxLevel,
+      maxRound: this.maxRound,
       turnSeat: hand?.turnSeat ?? -1,
       round: hand?.round ?? 0,
       level: hand?.level ?? 0,

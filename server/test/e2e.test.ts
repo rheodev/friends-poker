@@ -350,30 +350,60 @@ describe('over the network', () => {
       .toEqual([{ hand_no: 1, points: 10 }, { hand_no: 2, points: 10 }]);
   });
 
-  it('plays 5 ddz hands with 3 clients over the network including reconnect', async () => {
-    const created = await api('/api/rooms', { game: 'ddz', totalHands: 5, baseStake: 1 }, tokens[0]);
+  it.each([
+    { ddzMode: 'score', enhanced: false },
+    { ddzMode: 'rob', enhanced: false },
+    { ddzMode: 'rob', enhanced: true },
+  ] as const)('plays 5 ddz hands in $ddzMode mode (double/show=$enhanced), including reconnect', async ({ ddzMode, enhanced }) => {
+    const created = await api('/api/rooms', {
+      game: 'ddz', totalHands: 5, baseStake: 1, ddzMode,
+      ...(enhanced && { ddzDouble: true, ddzShow: true, ddzCap: 0 }),
+    }, tokens[0]);
     const id = created.body.roomId;
-    const seats = await Promise.all([0, 1, 2].map((i) => connect(tokens[i], id)));
+    const seats = [await connect(tokens[0], id), await connect(tokens[1], id), await connect(tokens[2], id)];
     const state = () => view(seats[0].room);
     await until(() => Object.keys(state().players ?? {}).length === 3);
-    expect(state().game).toBe('ddz');
+    expect(state()).toMatchObject({
+      game: 'ddz', ddzMode, ddzDouble: enhanced, ddzShow: enhanced, ddzCap: enhanced ? 0 : 64,
+    });
     seats[1].room.send('ready', { value: true });
     seats[2].room.send('ready', { value: true });
     await until(() => state().players?.[1]?.ready && state().players?.[2]?.ready);
     seats[0].room.send('start', {});
 
     let reconnected = false;
+    let shownHand = 0;
     while (state().phase !== 'ENDED') {
       const s = state();
       expect(JSON.stringify(s)).not.toMatch(/"(cards|suit|rank|hands|runout)"/);
       if (s.phase === 'BIDDING') {
         const actor = seats[s.turnSeat];
-        const score = s.bid < 3 ? s.bid + 1 : 0;
         const seq = s.turnSeq;
-        actor.room.send('bid', { turnSeq: seq, score });
+        await until(() => view(actor.room).turnSeq === seq);
+        if (ddzMode === 'rob') actor.room.send('rob', { turnSeq: seq, want: true });
+        else actor.room.send('bid', { turnSeq: seq, score: s.bid < 3 ? s.bid + 1 : 0 });
         await until(() => state().turnSeq !== seq || state().phase !== 'BIDDING');
-      } else if (s.phase === 'PLAYING') {
+      } else if (s.phase === 'DOUBLING') {
+        expect(enhanced).toBe(true);
+        expect(s.players[s.landlordSeat].open).toEqual([]);
         if (!reconnected && s.handNo === 2) {
+          const oldHand = seats[1].inbox.findLast((m) => m.type === 'hand')!.payload.cards;
+          const fresh = await connect(tokens[1], id);
+          await until(() => fresh.inbox.some((m) => m.type === 'hand') && view(fresh.room).phase === 'DOUBLING');
+          expect(fresh.inbox.findLast((m) => m.type === 'hand')!.payload.cards).toEqual(oldHand);
+          expect(view(fresh.room).deadline).toBe(s.deadline);
+          seats[1] = fresh;
+          reconnected = true;
+        }
+        if (s.handNo === 1) {
+          seats[1].room.send('double', { factor: 3 });
+          await until(() => seats[1].inbox.some((m) => m.type === 'error' && m.payload.code === 'INVALID_DOUBLE'));
+        }
+        for (const [seat, factor] of [[1, 4], [2, 1], [0, 2]]) seats[seat].room.send('double', { factor });
+        await until(() => state().phase === 'PLAYING');
+        expect([0, 1, 2].map((i) => state().players[i].double)).toEqual([2, 4, 1]);
+      } else if (s.phase === 'PLAYING') {
+        if (!enhanced && !reconnected && s.handNo === 2 && s.turnSeat !== 0) {
           reconnected = true;
           const seatIdx = s.turnSeat;
           const oldHand = seats[seatIdx].inbox.findLast((m) => m.type === 'hand')!.payload.cards;
@@ -385,6 +415,20 @@ describe('over the network', () => {
         }
         const actor = seats[s.turnSeat];
         const myCards = actor.inbox.findLast((m) => m.type === 'hand')!.payload.cards;
+        if (enhanced && shownHand !== s.handNo) {
+          if (s.handNo === 1) {
+            actor.room.send('show', { turnSeq: s.turnSeq - 1 });
+            await until(() => actor.inbox.some((m) => m.type === 'error' && m.payload.code === 'STALE_ACTION'));
+          }
+          actor.room.send('show', { turnSeq: s.turnSeq });
+          const peer = seats[(s.landlordSeat + 1) % 3];
+          await until(() => view(peer.room).players?.[s.landlordSeat]?.open?.length === 20);
+          const observed = view(peer.room);
+          expect(observed.players[s.landlordSeat].open).toEqual(myCards.map(encodeCard));
+          expect(Object.values<any>(observed.players).filter((p) => p.seat !== s.landlordSeat).map((p) => p.open)).toEqual([[], []]);
+          expect(observed).toMatchObject({ turnSeq: s.turnSeq, deadline: s.deadline });
+          shownHand = s.handNo;
+        }
         const isLead = s.lastPlaySeat === -1 || s.lastPlaySeat === s.turnSeat;
         const target = isLead ? null : analyzeDdzPlay(s.lastPlay.map(decodeCard));
         const hints = findDdzBeatingPlays(myCards, target);
@@ -392,11 +436,33 @@ describe('over the network', () => {
         if (hints.length === 0) actor.room.send('pass', { turnSeq: seq });
         else actor.room.send('play', { turnSeq: seq, cards: hints[0].map(encodeCard) });
         await until(() => state().turnSeq !== seq || state().phase !== 'PLAYING');
+        if (enhanced && s.turnSeat === s.landlordSeat && state().phase === 'PLAYING') {
+          expect(state().players[s.landlordSeat].open).toHaveLength(state().players[s.landlordSeat].cardCount);
+        }
       } else {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
     }
     expect(reconnected).toBe(true);
+    await until(() => seats[0].inbox.some((m) => m.type === 'finalResult'));
+    if (ddzMode === 'rob') {
+      const settles = seats[0].inbox.filter((m) => m.type === 'settle');
+      expect(settles.map((m) => m.payload.meta.robCount)).toEqual([3, 3, 3, 3, 3]);
+      expect(settles.map((m) => m.payload.meta.bid)).toEqual([1, 1, 1, 1, 1]);
+      if (enhanced) {
+        for (const { payload } of settles) {
+          const { landlordSeat, multipliers, shown, doubles } = payload.meta;
+          expect(shown).toBe(true);
+          expect(doubles).toEqual({ 0: 2, 1: 4, 2: 1 });
+          const landlord = payload.deltas.find((d: { seat: number }) => d.seat === landlordSeat);
+          expect(payload.pot).toBe(Math.abs(landlord.delta));
+          expect(payload.deltas.reduce((sum: number, d: { delta: number }) => sum + d.delta, 0)).toBe(0);
+          for (const d of payload.deltas) {
+            if (d.seat !== landlordSeat) expect(Math.abs(d.delta)).toBe(multipliers[d.seat]);
+          }
+        }
+      }
+    }
     const ranking = seats[0].inbox.find((m) => m.type === 'finalResult')!.payload.ranking;
     expect(ranking.reduce((sum: number, r: any) => sum + r.score, 0)).toBe(0);
   }, 30_000);
@@ -447,5 +513,48 @@ describe('over the network', () => {
     expect(reconnected).toBe(true);
     const ranking = seats[0].inbox.find((m) => m.type === 'finalResult')!.payload.ranking;
     expect(ranking.reduce((sum: number, r: any) => sum + r.score, 0)).toBe(0);
+  }, 30_000);
+
+  it('runs holdem all-ins twice over the network', async () => {
+    const config = { game: 'holdem', totalHands: 5, bigBlind: 10, buyInBB: 50, runTwice: true };
+    const id = (await api('/api/rooms', config, tokens[0])).body.roomId;
+    // One at a time, so that seats follow the token order.
+    const seats: Awaited<ReturnType<typeof connect>>[] = [];
+    for (const token of tokens.slice(0, 3)) seats.push(await connect(token, id));
+    const state = () => view(seats[0].room);
+    await until(() => Object.keys(state().players ?? {}).length === 3);
+    expect(state()).toMatchObject({ bigBlind: 10, buyIn: 500, runTwice: true });
+    seats[1].room.send('ready', { value: true });
+    seats[2].room.send('ready', { value: true });
+    await until(() => state().players?.[1]?.ready && state().players?.[2]?.ready);
+    seats[0].room.send('start', {});
+
+    while (state().phase !== 'ENDED') {
+      const s = state();
+      expect(JSON.stringify(s)).not.toMatch(/"(cards|suit|rank|hands|runout2?)"/);
+      if (s.phase === 'BETTING') {
+        const actor = seats[s.turnSeat];
+        const seq = s.turnSeq;
+        await until(() => view(actor.room).turnSeq === seq);
+        const opts = holdemOptions(
+          { currentBet: s.currentBet, minRaise: s.minRaise, players: Object.values<any>(s.players) },
+          s.turnSeat,
+        );
+        if (opts.canRaise) actor.room.send('raise', { turnSeq: seq, amount: opts.maxRaiseTo });
+        else actor.room.send(opts.canCheck ? 'check' : 'call', { turnSeq: seq });
+        await until(() => state().turnSeq !== seq || state().phase !== 'BETTING');
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    }
+
+    await until(() => seats[2].inbox.some((m) => m.type === 'finalResult'));
+    const settles = seats[2].inbox.filter((m) => m.type === 'settle');
+    expect(settles).toHaveLength(5);
+    for (const { payload } of settles) {
+      expect(payload.runs).toHaveLength(2);
+      expect(payload.runs.map((run: any) => run.board.length)).toEqual([5, 5]);
+      expect(payload.deltas.reduce((sum: number, d: any) => sum + d.delta, 0)).toBe(0);
+    }
   }, 30_000);
 });

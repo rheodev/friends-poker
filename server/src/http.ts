@@ -1,4 +1,5 @@
 import { matchMaker } from '@colyseus/core';
+import { DEFAULT_RULES, gameRules } from '@fgf/core';
 import express, { type Application, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import { authenticate, createGuest } from './auth';
@@ -22,14 +23,23 @@ const guestBody = z.object({
     .refine((s) => s.length > 0 && [...s].length <= 12 && !/\p{Cc}/u.test(s)),
   avatar: z.number().int().min(0).max(31),
 });
-const hands = z.union([z.literal(5), z.literal(10), z.literal(20)]);
+const hands = z.literal([5, 10, 20, 30]);
 const roomBody = z.object({
   game: z.enum(['zjh', 'holdem', 'ddz', 'pdk']).default('zjh'),
   totalHands: hands.optional(),
   hands: hands.optional(), // Legacy clients
-  baseStake: z.union([z.literal(1), z.literal(2), z.literal(5)]).default(1),
+  baseStake: z.literal([1, 2, 5, 10]).default(1),
   turnSeconds: z.union([z.literal(10), z.literal(20), z.literal(30)]).default(20),
   rule235: z.boolean().default(false),
+  maxLevel: z.literal([8, 16, 32]).default(DEFAULT_RULES.maxLevel),
+  maxRound: z.literal([10, 20, 30]).default(DEFAULT_RULES.maxRound),
+  bigBlind: z.literal([2, 4, 10]).default(DEFAULT_RULES.bigBlind),
+  buyInBB: z.literal([50, 100, 200]).default(DEFAULT_RULES.buyInBB),
+  runTwice: z.boolean().default(DEFAULT_RULES.runTwice),
+  ddzMode: z.enum(['score', 'rob']).default(DEFAULT_RULES.ddzMode),
+  ddzDouble: z.boolean().default(DEFAULT_RULES.ddzDouble),
+  ddzShow: z.boolean().default(DEFAULT_RULES.ddzShow),
+  ddzCap: z.literal([64, 256, 0]).default(DEFAULT_RULES.ddzCap),
   requestId: z.string().min(1).max(64).optional(),
 }).refine(({ totalHands, hands }) =>
   totalHands === undefined ? hands !== undefined : hands === undefined || hands === totalHands,
@@ -103,6 +113,8 @@ export function registerRoutes(
       baseStake: body.data.baseStake,
       turnSeconds: body.data.turnSeconds,
       rule235: body.data.game === 'zjh' ? body.data.rule235 : false,
+      ...DEFAULT_RULES,
+      ...gameRules(body.data.game, body.data),
     };
     const create = async () => {
       const { roomId } = await matchMaker.createRoom('game', { host, ...config });

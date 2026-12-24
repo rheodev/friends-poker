@@ -9,6 +9,12 @@ export const ANTE = 1;
 export const LEVELS = [1, 2, 4, 8];
 export const MAX_ROUND = 20;
 
+export function zjhLevels(maxLevel: number): number[] {
+  const levels = [LEVELS[0]];
+  while (levels[levels.length - 1] < maxLevel) levels.push(levels[levels.length - 1] * 2);
+  return levels;
+}
+
 export type Action =
   | { type: 'look' }
   | { type: 'call' }
@@ -22,6 +28,46 @@ export function isGameType(value: unknown): value is GameType {
   return value === 'zjh' || value === 'holdem' || value === 'ddz' || value === 'pdk';
 }
 
+export type DdzMode = 'score' | 'rob';
+export type DdzDouble = 1 | 2 | 4;
+
+export interface RoomRules {
+  maxLevel: 8 | 16 | 32;
+  maxRound: 10 | 20 | 30;
+  bigBlind: 2 | 4 | 10;
+  buyInBB: 50 | 100 | 200;
+  runTwice: boolean;
+  ddzMode: DdzMode;
+  ddzDouble: boolean;
+  ddzShow: boolean;
+  /** 0 means no limit. */
+  ddzCap: 64 | 256 | 0;
+}
+
+export const DEFAULT_RULES: RoomRules = {
+  maxLevel: 8,
+  maxRound: 20,
+  bigBlind: 2,
+  buyInBB: 100,
+  runTwice: false,
+  ddzMode: 'score',
+  ddzDouble: false,
+  ddzShow: false,
+  ddzCap: 64,
+};
+
+export const GAME_RULES: Record<GameType, (keyof RoomRules)[]> = {
+  zjh: ['maxLevel', 'maxRound'],
+  holdem: ['bigBlind', 'buyInBB', 'runTwice'],
+  ddz: ['ddzMode', 'ddzDouble', 'ddzShow', 'ddzCap'],
+  pdk: [],
+};
+
+/** The rules that apply to `game`; anything another game owns is dropped. */
+export function gameRules(game: GameType, source: Partial<RoomRules>): Partial<RoomRules> {
+  return Object.fromEntries(GAME_RULES[game].map((key) => [key, source[key]]));
+}
+
 export type LobbyCommand =
   | { type: 'ready'; value: boolean }
   | { type: 'start' | 'end' | 'rematch' }
@@ -33,6 +79,7 @@ export type Phase =
   | 'WAITING'
   | 'DEALING'
   | 'BIDDING'
+  | 'DOUBLING'
   | 'PLAYING'
   | 'BETTING'
   | 'COMPARING'
@@ -66,6 +113,7 @@ export type ErrorCode =
   | 'INVALID_PLAY'
   | 'MUST_PLAY'
   | 'INVALID_BID'
+  | 'INVALID_DOUBLE'
   | 'COMPARE_TOO_EARLY'
   | 'INVALID_ACTION'
   | 'RATE_LIMITED';
@@ -94,6 +142,10 @@ export interface PublicPlayer {
   acted: boolean;
   cardCount: number;
   bid: number;
+  /** Rob mode: -1 not yet asked, 0 passed, 1 called, 2 robbed, 3 declined to rob. */
+  robAct: number;
+  double: number;
+  open: number[];
   passed: boolean;
   lastPlayed: number[];
   trustee: boolean;
@@ -109,6 +161,16 @@ export interface PublicState {
   baseStake: number;
   turnSeconds: number;
   rule235: boolean;
+  maxLevel: number;
+  maxRound: number;
+  bigBlind: number;
+  buyIn: number;
+  runTwice: boolean;
+  ddzMode: string;
+  ddzDouble: boolean;
+  ddzShow: boolean;
+  ddzCap: number;
+  robCount: number;
   dealerSeat: number;
   turnSeat: number;
   turnSeq: number;
@@ -118,6 +180,8 @@ export interface PublicState {
   level: number;
   pot: number;
   board: number[];
+  /** The second board when the hand is run twice, otherwise empty. */
+  board2: number[];
   currentBet: number;
   minRaise: number;
   lastPlay: number[];
@@ -134,13 +198,23 @@ export interface SettleMeta {
   multiplier?: number;
   spring?: 'spring' | 'anti-spring';
   bombCount?: number;
+  robCount?: number;
+  multipliers?: Record<number, number>;
+  doubles?: Record<number, number>;
+  shown?: boolean;
   fullShutSeats?: number[];
+}
+
+export interface SettleRun {
+  board: Card[];
+  pots: { amount: number; winners: number[] }[];
 }
 
 export interface SettleMessage {
   winners: number[];
   pot: number;
   pots?: { amount: number; winners: number[] }[];
+  runs?: SettleRun[];
   deltas: { seat: number; delta: number }[];
   hands: { seat: number; cards: Card[] }[];
   meta?: SettleMeta;

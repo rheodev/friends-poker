@@ -2,10 +2,10 @@ import {
   advanceStreet,
   applyHoldem,
   createHoldem,
+  DEFAULT_RULES,
   encodeCard,
   forfeitHoldem,
   GameError,
-  HOLDEM,
   holdemOptions,
   nextSeat,
   shuffle,
@@ -26,15 +26,28 @@ import {
 export type HoldemPlayCommand = { turnSeq: number } & HoldemAction;
 export type HoldemCommand = LobbyCommand | HoldemPlayCommand;
 
+export interface HoldemTableOptions extends BaseTableOptions {
+  bigBlind?: number;
+  /** Buy-in counted in big blinds. */
+  buyInBB?: number;
+  runTwice?: boolean;
+}
+
 export class HoldemTable extends BaseTable<HoldemPlayCommand> {
   private hand: HoldemState | null = null;
   private stacks = new Map<string, number>();
   private preHandStacks = new Map<number, number>();
   private dealingHole = false;
   private lastSavedOk = true;
+  private readonly bigBlind: number;
+  private readonly buyIn: number;
+  private readonly runTwice: boolean;
 
-  constructor(options: BaseTableOptions) {
+  constructor(options: HoldemTableOptions) {
     super(options);
+    this.bigBlind = options.bigBlind ?? DEFAULT_RULES.bigBlind;
+    this.buyIn = this.bigBlind * (options.buyInBB ?? DEFAULT_RULES.buyInBB);
+    this.runTwice = options.runTwice ?? DEFAULT_RULES.runTwice;
   }
 
   protected pickDealer(seats: number[]): number {
@@ -50,7 +63,7 @@ export class HoldemTable extends BaseTable<HoldemPlayCommand> {
       const member = this.members.get(seat)!;
       let stack = this.stackOf(member.playerId);
       if (stack === 0) {
-        stack = HOLDEM.stack;
+        stack = this.buyIn;
         this.stacks.set(member.playerId, stack);
       }
       this.preHandStacks.set(seat, stack);
@@ -62,6 +75,8 @@ export class HoldemTable extends BaseTable<HoldemPlayCommand> {
       dealerSeat: this.dealerSeat,
       deck: shuffle(this.options.randomInt),
       turnSeq: this.turnSeq + 1,
+      bigBlind: this.bigBlind,
+      runTwice: this.runTwice,
     });
     this.hand = applied.state;
     this.turnSeq = applied.state.turnSeq;
@@ -129,7 +144,7 @@ export class HoldemTable extends BaseTable<HoldemPlayCommand> {
     this.dealingHole = false;
     for (const { seat, delta } of message.deltas) {
       const member = this.members.get(seat)!;
-      const before = this.preHandStacks.get(seat) ?? HOLDEM.stack;
+      const before = this.preHandStacks.get(seat) ?? this.buyIn;
       this.stacks.set(member.playerId, savedOk ? before + delta / this.baseStake : before);
     }
   }
@@ -153,11 +168,15 @@ export class HoldemTable extends BaseTable<HoldemPlayCommand> {
     return {
       game: 'holdem',
       rule235: false,
+      bigBlind: this.bigBlind,
+      buyIn: this.buyIn,
+      runTwice: this.runTwice,
       turnSeat: hand?.turnSeat ?? -1,
       round: 0,
       level: 0,
       pot: hand?.pot ?? 0,
       board: hand ? hand.board.map(encodeCard) : [],
+      board2: hand ? hand.board2.map(encodeCard) : [],
       currentBet: hand?.currentBet ?? 0,
       minRaise: hand?.minRaise ?? 0,
     };
@@ -178,7 +197,7 @@ export class HoldemTable extends BaseTable<HoldemPlayCommand> {
   }
 
   private stackOf(playerId: string): number {
-    return this.stacks.get(playerId) ?? HOLDEM.stack;
+    return this.stacks.get(playerId) ?? this.buyIn;
   }
 
   private broadcastReveal(hands: Record<number, [import('@fgf/core').Card, import('@fgf/core').Card]>) {
@@ -263,6 +282,7 @@ export class HoldemTable extends BaseTable<HoldemPlayCommand> {
       winners: result.winners,
       pot: state.pot,
       pots: result.pots,
+      ...(result.runs && { runs: result.runs }),
       deltas: seats.map((seat) => ({ seat, delta: deltas[seat] })),
       hands: Object.entries(result.revealed).map(([seat, cards]) => ({
         seat: Number(seat),

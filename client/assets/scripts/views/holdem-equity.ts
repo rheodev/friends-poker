@@ -7,6 +7,7 @@ export function showdownEquity(
   viewer: number | undefined,
   revealed: readonly { seat: number; cards: Card[] }[],
   board: readonly number[],
+  dead: readonly number[] = [],
 ): Map<number, number> | undefined {
   const live = players.filter((p) => p.status === 'active' || p.status === 'allin');
   if (live.length < 2 || !live.some((p) => p.seat === viewer) ||
@@ -23,6 +24,7 @@ export function showdownEquity(
     hands.push([...cards, ...community]);
   }
   if (used.size !== board.length + live.length * 2) return;
+  for (const code of dead) used.add(code);
   const deck = Array.from({ length: 52 }, (_, i) => i).filter((i) => !used.has(i)).map(decodeCard);
   const shares = live.map(() => 0);
   const winners: number[] = [];

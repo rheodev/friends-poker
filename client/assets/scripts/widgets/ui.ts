@@ -745,6 +745,7 @@ export interface SliderOptions {
   min: number;
   max: number;
   value: number;
+  step?: number;
   onChange: (value: number) => void;
 }
 
@@ -755,7 +756,7 @@ export interface SliderHandle {
 
 /** Interactive horizontal slider supporting both mouse and touch dragging. */
 export function slider(parent: Node, options: SliderOptions): SliderHandle {
-  const { name = 'slider', x, y, width, height = 56, min, max, onChange } = options;
+  const { name = 'slider', x, y, width, height = 56, min, max, step = 1, onChange } = options;
   const knobR = height >= 52 ? 19 : 16;
   const trackW = Math.max(40, width - knobR * 2);
   const trackH = 10;
@@ -813,7 +814,13 @@ export function slider(parent: Node, options: SliderOptions): SliderHandle {
       grabOffset = Math.abs(offset) <= knobR ? offset : 0;
     }
     const ratio = Math.max(0, Math.min(1, (local.x - grabOffset + trackW / 2) / trackW));
-    const next = max <= min ? min : Math.round(min + ratio * (max - min));
+    // The far end is always the maximum, even when it is not a whole step away.
+    const next =
+      max <= min
+        ? min
+        : ratio >= 1
+          ? max
+          : Math.min(max, min + Math.round((ratio * (max - min)) / step) * step);
     if (next !== current) {
       current = next;
       draw();

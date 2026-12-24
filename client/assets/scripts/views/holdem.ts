@@ -128,7 +128,9 @@ export class HoldemView extends TableView {
   }
 
   protected override handY(): number {
-    return this.isWide() ? -126 : -246 - getViewport().edge;
+    // In landscape the second board needs a little of the hand's space.
+    if (this.isWide()) return this.state?.board2?.length ? -140 : -126;
+    return -246 - getViewport().edge;
   }
 
   protected override opponentSlots(count: number, wide: boolean): SeatSlot[] {
@@ -138,7 +140,7 @@ export class HoldemView extends TableView {
 
   protected override beforeRender() {
     this.renderBoard(this.isWide());
-    const { phase, handNo, board = [] } = this.state;
+    const { phase, handNo, board = [], board2 = [] } = this.state;
     if (phase !== 'DEALING' || !handNo || this.revealedHandNo !== handNo || !this.revealedHands.length) {
       this.equityKey = '';
       this.equity = undefined;
@@ -146,10 +148,15 @@ export class HoldemView extends TableView {
     }
     const players = this.players();
     const viewer = this.me()?.seat;
-    const key = JSON.stringify([handNo, board, this.revealedHands, viewer, players.map((p) => [p.seat, p.status])]);
+    const key = JSON.stringify([handNo, board, board2, this.revealedHands, viewer, players.map((p) => [p.seat, p.status])]);
     if (key !== this.equityKey) {
       this.equityKey = key;
-      this.equity = showdownEquity(players, viewer, this.revealedHands, board);
+      this.equity = showdownEquity(players, viewer, this.revealedHands, board, board2);
+      // Run twice, each board is worth half of the pot.
+      if (this.equity && board2.length) {
+        const second = showdownEquity(players, viewer, this.revealedHands, board2, board)!;
+        for (const [seat, share] of this.equity) this.equity.set(seat, (share + second.get(seat)!) / 2);
+      }
     }
   }
 
@@ -243,7 +250,7 @@ export class HoldemView extends TableView {
   private bettingView() {
     return {
       currentBet: this.state?.currentBet ?? 0,
-      minRaise: this.state?.minRaise ?? 2,
+      minRaise: this.state?.minRaise ?? this.state?.bigBlind,
       players: this.players(),
     };
   }
@@ -404,6 +411,7 @@ export class HoldemView extends TableView {
       height: wide ? 52 : 60,
       min: this.raiseMin,
       max: this.raiseMax,
+      step: this.state.bigBlind,
       value: this.raiseAmount,
       onChange: (val) => this.setRaiseAmount(val),
     });
@@ -478,11 +486,13 @@ export class HoldemView extends TableView {
   private renderBoard(wide: boolean) {
     const { phase, handNo } = this.state;
     const codes: number[] = this.state.board ?? [];
+    const codes2: number[] = this.state.board2 ?? [];
+    const runs = codes2.length ? this.settle?.runs : undefined;
     const visible = phase !== 'WAITING' && phase !== 'ENDED';
     const status = this.me()?.status;
     const playing = status === 'active' || status === 'allin';
     const hole = playing && this.cards?.length === 2 ? this.cards : null;
-    const key = visible ? JSON.stringify([wide, handNo, codes, hole]) : '';
+    const key = visible ? JSON.stringify([wide, handNo, codes, codes2, hole, runs]) : '';
     if (key === this.drawnBoard) return;
     this.drawnBoard = key;
     this.bestFive = [];
@@ -492,12 +502,9 @@ export class HoldemView extends TableView {
       return;
     }
 
-    const boardY = wide ? 0 : 110;
-    const cardW = wide ? 64 : 66;
-    const cardH = cardW * 1.42;
-    const spacing = 70;
     const cards = decodeBoard(codes);
-    if (hole && cards.length >= 3) this.bestFive = bestFiveHoldem([...cards, ...hole]);
+    // With two boards there is no single best five to mark.
+    if (hole && cards.length >= 3 && !codes2.length) this.bestFive = bestFiveHoldem([...cards, ...hole]);
 
     const startAnimIdx =
       !this.skipBoardAnim && handNo === this.prevBoardHandNo && cards.length > this.prevBoardLen
@@ -506,33 +513,93 @@ export class HoldemView extends TableView {
     this.prevBoardLen = cards.length;
     this.prevBoardHandNo = handNo;
 
+    if (!codes2.length) {
+      this.drawBoardRow(cards, wide ? 0 : 110, wide ? 64 : 66, 70, startAnimIdx, true);
+      return;
+    }
+    const rows = wide
+      ? [
+          { cards, y: 13, width: 48, spacing: 52 },
+          { cards: decodeBoard(codes2), y: -52, width: 42, spacing: 46 },
+        ]
+      : [
+          { cards, y: 110, width: 66, spacing: 70 },
+          { cards: decodeBoard(codes2), y: -12, width: 52, spacing: 58 },
+        ];
+    rows.forEach((row, i) => {
+      this.drawBoardRow(row.cards, row.y, row.width, row.spacing, startAnimIdx, i === 0);
+    });
+    // Drawn after both rows so a badge is never covered by cards.
+    runs?.forEach((run, i) => {
+      const winners = new Set(run.pots.flatMap((pot) => pot.winners));
+      const names = this.players()
+        .filter((p) => winners.has(p.seat))
+        .map((p) => p.nickname);
+      const text = `${names.join('、')} 胜`;
+      const { y, width, spacing } = rows[i];
+      const badgeW = Math.min(wide ? 220 : 330, text.length * (wide ? 15 : 19) + 30);
+      // Beside its board in landscape, under it in portrait, never over the cards.
+      const [bx, by] = wide
+        ? [-(2 * spacing + width / 2 + 10 + badgeW / 2), y]
+        : [0, y - width * 0.71 - 18];
+      badge(this.boardLayer, text, bx, by, {
+        fill: THEME.panel,
+        textFill: THEME.goldBright,
+        border: THEME.gold,
+        size: wide ? 14 : 18,
+        width: badgeW,
+        height: wide ? 24 : 28,
+        alpha: 235,
+      });
+    });
+  }
+
+  private drawBoardRow(
+    cards: Card[],
+    y: number,
+    width: number,
+    spacing: number,
+    startAnimIdx: number,
+    sound: boolean,
+  ) {
     for (let i = 0; i < 5; i++) {
       const cx = (i - 2) * spacing;
       if (i >= cards.length) {
-        rect(this.boardLayer, cx, boardY, cardW, cardH, THEME.bgDeep, 7, 55, THEME.gold, 1.2, 48);
+        rect(this.boardLayer, cx, y, width, width * 1.42, THEME.bgDeep, 7, 55, THEME.gold, 1.2, 48);
         continue;
       }
       const c = cards[i];
       if (i < startAnimIdx) {
-        this.markBestFive(card(this.boardLayer, cx, boardY, cardW, c), c, cardW);
+        this.markBestFive(card(this.boardLayer, cx, y, width, c), c, width);
       } else {
         const delay = (i - startAnimIdx) * 0.12;
-        const back = card(this.boardLayer, cx, boardY, cardW);
+        const back = card(this.boardLayer, cx, y, width);
         tween(back)
           .delay(delay)
-          .call(() => sfx.play('flip'))
+          .call(() => sound && sfx.play('flip'))
           .to(0.14, { scale: new Vec3(0, 1.05, 1) }, { easing: 'quadIn' })
           .call(() => {
             if (!this.boardLayer.isValid) return;
             back.destroy();
-            const front = card(this.boardLayer, cx, boardY, cardW, c);
-            this.markBestFive(front, c, cardW);
+            const front = card(this.boardLayer, cx, y, width, c);
+            this.markBestFive(front, c, width);
             front.setScale(0, 1.05, 1);
             tween(front).to(0.16, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
           })
           .start();
       }
     }
+  }
+
+  /** The hand's ranking, one per board when the two boards rank it differently. */
+  private rankInfo(hole: readonly Card[], board: readonly number[], board2: readonly number[] = []) {
+    const tiers = ['low', 'mid', 'high', 'epic'];
+    const first = holdemRankInfo([...hole, ...decodeBoard(board)]);
+    if (!board2.length) return first;
+    const second = holdemRankInfo([...hole, ...decodeBoard(board2)]);
+    if (second.text === first.text) return first;
+    const tier = tiers.indexOf(second.tier) > tiers.indexOf(first.tier) ? second.tier : first.tier;
+    return { text: `${first.text} / ${second.text}`, tier };
   }
 
   protected override seatStatusBadge(player: any, wide: boolean) {
@@ -592,11 +659,11 @@ export class HoldemView extends TableView {
   }
 
   protected override seatCards(player: any): SeatCards {
-    const { phase, handNo, board } = this.state;
+    const { phase, handNo, board, board2 } = this.state;
     const shown =
       this.settle?.hands.find((h) => h.seat === player.seat)?.cards ??
       this.revealedHands.find((h) => h.seat === player.seat)?.cards;
-    if (shown) return { shown, board: board ?? [] };
+    if (shown) return { shown, board: board ?? [], board2: board2 ?? [] };
     const inHand = player.status === 'active' || player.status === 'allin';
     const initialDeal = phase === 'DEALING' && this.holeDealtHandNo !== handNo;
     return { backs: inHand && !initialDeal && phase !== 'WAITING' };
@@ -604,19 +671,20 @@ export class HoldemView extends TableView {
 
   protected override drawSeatCards(
     layer: Node,
-    { shown, backs, board = [] }: SeatCards,
+    { shown, backs, board = [], board2 = [] }: SeatCards,
     side: SeatSide,
     y: number,
     wide: boolean,
   ) {
     if (shown) {
-      const cx = side === 'left' ? (wide ? 98 : 96) : side === 'right' ? (wide ? -98 : -96) : 0;
-      const cy = side === 'top' ? (wide ? -104 : -132) : wide ? 16 : y < 120 ? 54 : 14;
+      // Keep the wide top seat's revealed cards beside its avatar, clear of the pot.
+      const cx = side === 'left' ? (wide ? 98 : 96) : side === 'right' ? (wide ? -98 : -96) : wide ? 98 : 0;
+      const cy = wide ? 16 : side === 'top' ? -132 : y < 120 ? 54 : 14;
       const cw = wide ? 42 : 46;
       const step = wide ? 38 : 40;
       shown.forEach((c, i) => card(layer, cx + (i - 0.5) * step, cy, cw, c, (0.5 - i) * 6));
       if (shown.length !== 2 || board.length < 3) return;
-      const rank = holdemRankInfo([...shown, ...decodeBoard(board)]);
+      const rank = this.rankInfo(shown, board, board2);
       if (!rank.text) return;
       badge(layer, rank.text, cx, cy - (wide ? 34 : 38), {
         fill: rank.tier === 'epic' ? '#6e1d19' : THEME.panel,
@@ -643,7 +711,8 @@ export class HoldemView extends TableView {
     const initialDeal = this.state.phase === 'DEALING' && this.holeDealtHandNo !== this.state.handNo;
     const visible = Boolean(inHand && !initialDeal);
     const boardCodes: number[] = this.state.board ?? [];
-    const key = visible ? JSON.stringify([wide, this.cards, me.status, boardCodes]) : '';
+    const boardCodes2: number[] = this.state.board2 ?? [];
+    const key = visible ? JSON.stringify([wide, this.cards, me.status, boardCodes, boardCodes2]) : '';
     if (key === this.drawnHand) return;
     this.drawnHand = key;
     this.hand.destroyAllChildren();
@@ -675,7 +744,7 @@ export class HoldemView extends TableView {
     }
 
     if (this.cards && this.cards.length === 2 && boardCodes.length >= 3) {
-      const rank = holdemRankInfo([...this.cards, ...decodeBoard(boardCodes)]);
+      const rank = this.rankInfo(this.cards, boardCodes, boardCodes2);
       if (rank.text) {
         const badgeY = hy - (wide ? 66 : 112);
         const pillFill =
@@ -815,10 +884,12 @@ export class HoldemView extends TableView {
   }
 
   protected override ruleLines(): { text: string; highlight?: boolean }[] {
+    const { bigBlind, buyIn, runTwice } = this.state;
     return [
       { text: '牌型：皇家同花顺 > 同花顺 > 四条 > 葫芦 > 同花 > 顺子 > 三条 > 两对 > 一对 > 高牌' },
-      { text: '基础设置：小盲 1 / 大盲 2，初始带入 200，筹码归零下局自动补至 200' },
+      { text: `基础设置：小盲 ${bigBlind / 2} / 大盲 ${bigBlind}，初始带入 ${buyIn}，筹码归零下局自动补至 ${buyIn}` },
       { text: '下注规则：无限注，最小加注幅度不少于本轮最近一次足额加注' },
+      ...(runTwice ? [{ text: '发两次：全下后剩余公共牌发两组，每个底池各分一半' }] : []),
       { text: '顺子规则：A2345 最小，TJQKA 最大，花色不分大小' },
       { text: '超时处理：能过牌则自动过牌，否则自动弃牌', highlight: true },
     ];
@@ -851,11 +922,11 @@ export class HoldemView extends TableView {
         return true;
       }
       if (key === 'ArrowLeft') {
-        this.setRaiseAmount(this.raiseAmount - 1);
+        this.setRaiseAmount(this.raiseAmount - this.state.bigBlind);
         return true;
       }
       if (key === 'ArrowRight') {
-        this.setRaiseAmount(this.raiseAmount + 1);
+        this.setRaiseAmount(this.raiseAmount + this.state.bigBlind);
         return true;
       }
       if (key === 'Enter') {

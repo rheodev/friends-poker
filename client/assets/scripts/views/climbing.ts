@@ -292,12 +292,28 @@ export abstract class ClimbingView extends TableView {
 
   protected override drawSeatCards(
     layer: Node,
-    { shown, backs }: SeatCards,
+    { shown, backs, open }: SeatCards,
     side: SeatSide,
     _y: number,
     wide: boolean,
   ) {
-    const seatPlayer = this.players().find((p) => this.slot(p.seat).side === side);
+    if (open?.length) {
+      // Keep the open hand above played cards and fan each row left-to-right so ranks stay visible.
+      const cards = decodeCards(open);
+      const cw = 40;
+      const gap = 24;
+      const perRow = 10;
+      const fromLeft = side === 'left';
+      for (let i = 0; i < cards.length; i++) {
+        const col = i % perRow;
+        const rowStart = i - col;
+        const rowLength = Math.min(perRow, cards.length - rowStart);
+        const x = fromLeft ? 92 + col * gap : -92 - (rowLength - 1 - col) * gap;
+        const y = (wide ? 130 : 24) - (rowStart / perRow) * 60;
+        card(layer, x, y, cw, cards[i], 0, { cornerOnly: true });
+      }
+      return;
+    }
     if (shown && shown.length > 0) {
       const dir = side === 'left' ? 1 : -1;
       const cw = wide ? 44 : 46;
@@ -314,6 +330,7 @@ export abstract class ClimbingView extends TableView {
       return;
     }
     if (!backs) return;
+    const seatPlayer = this.players().find((p) => this.slot(p.seat).side === side);
     const count: number = seatPlayer?.cardCount ?? 0;
     const cx = side === 'left' ? (wide ? 78 : 80) : wide ? -78 : -80;
     const urgent = count > 0 && count <= 2 && this.state.phase === 'PLAYING';
@@ -696,11 +713,13 @@ export abstract class ClimbingView extends TableView {
     const y = wide ? 118 : 260;
     const summary = this.settleSummary(msg);
     const deltaText = myDelta > 0 ? `+${myDelta}` : String(myDelta);
+    const contentWidth = Math.max(wide ? 300 : 340, (summary.length + deltaText.length) * 24 + 90);
+    const width = Math.min(700, contentWidth);
     const ribbon = panel(
       this.fx,
       0,
       y,
-      Math.max(wide ? 300 : 340, (summary.length + deltaText.length) * 24 + 90),
+      width,
       wide ? 64 : 74,
       {
         fill: myDelta >= 0 ? '#5c2118' : '#1d2723',
@@ -717,7 +736,7 @@ export abstract class ClimbingView extends TableView {
       0,
       wide ? 26 : 30,
       myDelta >= 0 ? THEME.goldBright : THEME.coral,
-      { bold: true },
+      { bold: true, maxWidth: contentWidth > width ? width - 30 : undefined },
     );
     if (myDelta > 0) this.burstSparkles(0, y, 16, THEME.goldBright);
     ribbon.setScale(0.6, 0.6, 1);

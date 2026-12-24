@@ -1,7 +1,7 @@
 // Generated from packages/core by scripts/sync-shared.mjs. Do not edit.
 import { nextSeat } from './hand';
 import { compareHoldem, evaluateHoldem } from './holdem-evaluate';
-import { GameError, type Card } from './protocol';
+import { GameError, type Card, type SettleRun } from './protocol';
 
 export const HOLDEM = { stack: 200, smallBlind: 1, bigBlind: 2 } as const;
 export type Street = 'preflop' | 'flop' | 'turn' | 'river';
@@ -20,6 +20,8 @@ export interface HoldemResult {
   reason: 'last' | 'showdown';
   winners: number[];
   pots: { amount: number; winners: number[] }[];
+  /** One entry per board, only when the hand was run twice. */
+  runs?: SettleRun[];
   deltas: Record<number, number>;
   revealed: Record<number, Card[]>;
 }
@@ -27,8 +29,16 @@ export interface HoldemResult {
 export interface HoldemState {
   players: HoldemPlayer[];
   dealerSeat: number;
+  smallBlind: number;
+  bigBlind: number;
   runout: Card[];
   board: Card[];
+  runTwice: boolean;
+  /** The second board's cards to come; must never reach a client. */
+  runout2: Card[];
+  board2: Card[];
+  /** Cards both boards share once the hand is run twice, otherwise -1. */
+  splitFrom: number;
   street: Street;
   turnSeat: number;
   turnSeq: number;
@@ -52,7 +62,7 @@ export type HoldemEvent =
   | { type: 'call'; seat: number; amount: number; allin: boolean }
   | { type: 'raise'; seat: number; amount: number; to: number; allin: boolean }
   | { type: 'fold'; seat: number }
-  | { type: 'street'; street: Exclude<Street, 'preflop'>; cards: Card[] }
+  | { type: 'street'; street: Exclude<Street, 'preflop'>; cards: Card[]; cards2?: Card[] }
   | { type: 'reveal'; hands: Record<number, [Card, Card]> }
   | { type: 'end'; result: HoldemResult };
 
@@ -83,6 +93,7 @@ export interface HoldemOptions {
 const clone = (state: HoldemState): HoldemState => ({
   ...state,
   board: [...state.board],
+  board2: [...state.board2],
   players: state.players.map((p) => ({ ...p })),
 });
 
@@ -118,6 +129,22 @@ function pay(state: HoldemState, player: HoldemPlayer, amount: number): number {
   return paid;
 }
 
+function bestSeats(evals: Map<number, ReturnType<typeof evaluateHoldem>>, eligible: number[]) {
+  let winners: number[] = [];
+  let best = evals.get(eligible[0])!;
+  for (const seat of eligible) {
+    const value = evals.get(seat)!;
+    const diff = compareHoldem(value, best);
+    if (diff > 0) {
+      best = value;
+      winners = [seat];
+    } else if (diff === 0) {
+      winners.push(seat);
+    }
+  }
+  return winners;
+}
+
 function finish(state: HoldemState, reason: HoldemResult['reason'], events: HoldemEvent[]) {
   const notFolded = state.players.filter((p) => p.status !== 'folded');
   const effectiveBet = new Map(state.players.map((p) => [p.seat, p.bet]));
@@ -137,11 +164,6 @@ function finish(state: HoldemState, reason: HoldemResult['reason'], events: Hold
   }
 
   const levels = [...new Set(notFolded.map((p) => effectiveBet.get(p.seat)!))].sort((a, b) => a - b);
-  const evals =
-    reason === 'showdown'
-      ? new Map(notFolded.map((p) => [p.seat, evaluateHoldem([...p.cards, ...state.board])]))
-      : null;
-
   const layers: { amount: number; eligible: number[] }[] = [];
   let prev = 0;
   for (const level of levels) {
@@ -166,34 +188,39 @@ function finish(state: HoldemState, reason: HoldemResult['reason'], events: Hold
   }
 
   const won = new Map<number, number>();
-  const pots: { amount: number; winners: number[] }[] = [];
-  for (const layer of layers) {
-    if (layer.amount === 0) continue;
-    let winners: number[];
-    if (reason === 'last' || layer.eligible.length === 1) {
-      winners = [...layer.eligible];
-    } else {
-      winners = [];
-      let best = evals!.get(layer.eligible[0])!;
-      for (const seat of layer.eligible) {
-        const value = evals!.get(seat)!;
-        const diff = compareHoldem(value, best);
-        if (diff > 0) {
-          best = value;
-          winners = [seat];
-        } else if (diff === 0) {
-          winners.push(seat);
-        }
-      }
-    }
-    const share = Math.floor(layer.amount / winners.length);
+  const award = (amount: number, winners: number[]) => {
+    const share = Math.floor(amount / winners.length);
     for (const seat of winners) won.set(seat, (won.get(seat) ?? 0) + share);
-    const rem = layer.amount - share * winners.length;
+    const rem = amount - share * winners.length;
     if (rem > 0) {
       const oddSeat = nextSeat(winners, state.dealerSeat);
       won.set(oddSeat, (won.get(oddSeat) ?? 0) + rem);
     }
-    pots.push({ amount: layer.amount, winners });
+  };
+  const boards =
+    reason === 'showdown' && state.splitFrom >= 0 ? [state.board, state.board2] : [state.board];
+  const evals =
+    reason === 'showdown'
+      ? boards.map(
+          (board) => new Map(notFolded.map((p) => [p.seat, evaluateHoldem([...p.cards, ...board])])),
+        )
+      : null;
+
+  const pots: { amount: number; winners: number[] }[] = [];
+  const runs: SettleRun[] = boards.map((board) => ({ board: [...board], pots: [] }));
+  for (const layer of layers) {
+    if (layer.amount === 0) continue;
+    const winners = runs.map((run, i) => {
+      // The first board takes the odd chip of a split pot.
+      const amount =
+        runs.length === 1 ? layer.amount : i === 0 ? Math.ceil(layer.amount / 2) : Math.floor(layer.amount / 2);
+      const best =
+        !evals || layer.eligible.length === 1 ? layer.eligible : bestSeats(evals[i], layer.eligible);
+      award(amount, best);
+      run.pots.push({ amount, winners: [...best] });
+      return best;
+    });
+    pots.push({ amount: layer.amount, winners: [...new Set(winners.flat())].sort((a, b) => a - b) });
   }
 
   const deltas: Record<number, number> = {};
@@ -210,6 +237,7 @@ function finish(state: HoldemState, reason: HoldemResult['reason'], events: Hold
     reason,
     winners: [...new Set(pots.flatMap((pot) => pot.winners))],
     pots,
+    ...(runs.length > 1 && { runs }),
     deltas,
     revealed: reason === 'showdown' ? Object.fromEntries(notFolded.map((p) => [p.seat, p.cards])) : {},
   };
@@ -239,6 +267,10 @@ function progress(state: HoldemState, events: HoldemEvent[], fromSeat: number, i
     state.turnSeat = -1;
     if (active.length <= 1 && !state.revealed) {
       state.revealed = true;
+      if (state.runTwice && state.board.length < 5) {
+        state.splitFrom = state.board.length;
+        state.board2 = [...state.board];
+      }
       events.push({
         type: 'reveal',
         hands: Object.fromEntries(notFolded.map((p) => [p.seat, p.cards])),
@@ -259,8 +291,13 @@ export function createHoldem(options: {
   dealerSeat: number;
   deck: Card[];
   turnSeq?: number;
+  /** The small blind is half of it. */
+  bigBlind?: number;
+  /** Deal the rest of the board twice once nobody can bet any more. */
+  runTwice?: boolean;
 }): HoldemApplied {
-  const { dealerSeat, deck, turnSeq = 1 } = options;
+  const { dealerSeat, deck, turnSeq = 1, bigBlind = HOLDEM.bigBlind, runTwice = false } = options;
+  const smallBlind = bigBlind / 2;
   const sorted = [...options.players].sort((a, b) => a.seat - b.seat);
   const players: HoldemPlayer[] = sorted.map((p, i) => ({
     seat: p.seat,
@@ -272,17 +309,24 @@ export function createHoldem(options: {
     acted: false,
   }));
   const runout = deck.slice(players.length * 2, players.length * 2 + 5);
+  const runout2 = deck.slice(players.length * 2 + 5, players.length * 2 + 10);
 
   const state: HoldemState = {
     players,
     dealerSeat,
+    smallBlind,
+    bigBlind,
     runout,
     board: [],
+    runTwice,
+    runout2,
+    board2: [],
+    splitFrom: -1,
     street: 'preflop',
     turnSeat: -1,
     turnSeq,
-    currentBet: HOLDEM.bigBlind,
-    minRaise: HOLDEM.bigBlind,
+    currentBet: bigBlind,
+    minRaise: bigBlind,
     pot: 0,
     pending: false,
     revealed: false,
@@ -295,11 +339,11 @@ export function createHoldem(options: {
   const events: HoldemEvent[] = [];
 
   const sb = players.find((p) => p.seat === sbSeat)!;
-  const sbPaid = pay(state, sb, HOLDEM.smallBlind);
+  const sbPaid = pay(state, sb, smallBlind);
   events.push({ type: 'blind', seat: sbSeat, role: 'sb', amount: sbPaid, allin: sb.status === 'allin' });
 
   const bb = players.find((p) => p.seat === bbSeat)!;
-  const bbPaid = pay(state, bb, HOLDEM.bigBlind);
+  const bbPaid = pay(state, bb, bigBlind);
   events.push({ type: 'blind', seat: bbSeat, role: 'bb', amount: bbPaid, allin: bb.status === 'allin' });
 
   progress(state, events, bbSeat, true);
@@ -375,22 +419,17 @@ export function advanceStreet(current: HoldemState): HoldemApplied {
     return { state, events };
   }
 
-  let cards: Card[];
-  if (state.street === 'preflop') {
-    state.street = 'flop';
-    cards = state.runout.slice(0, 3);
-  } else if (state.street === 'flop') {
-    state.street = 'turn';
-    cards = [state.runout[3]];
-  } else {
-    state.street = 'river';
-    cards = [state.runout[4]];
-  }
+  state.street = state.street === 'preflop' ? 'flop' : state.street === 'flop' ? 'turn' : 'river';
+  const from = state.board.length;
+  const to = state.street === 'flop' ? 3 : state.street === 'turn' ? 4 : 5;
+  const cards = state.runout.slice(from, to);
+  const cards2 = state.splitFrom >= 0 ? state.runout2.slice(from, to) : undefined;
   state.board.push(...cards);
-  events.push({ type: 'street', street: state.street, cards });
+  if (cards2) state.board2.push(...cards2);
+  events.push({ type: 'street', street: state.street, cards, ...(cards2 && { cards2 }) });
 
   state.currentBet = 0;
-  state.minRaise = HOLDEM.bigBlind;
+  state.minRaise = state.bigBlind;
   for (const p of state.players) {
     p.streetBet = 0;
     p.acted = false;

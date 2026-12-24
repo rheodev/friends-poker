@@ -1,6 +1,6 @@
 import { Graphics, isValid, Label, Node, Tween, tween, UITransform, Vec3 } from 'cc';
 import type { EventTouch } from 'cc';
-import { LEVELS, MAX_SEATS, type Card, type ErrorCode, type SettleMessage } from '../shared/protocol';
+import { MAX_SEATS, zjhLevels, type Card, type ErrorCode, type PublicPlayer, type SettleMessage } from '../shared/protocol';
 import { getViewport } from '../widgets/layout';
 import { quality } from '../widgets/quality';
 import qrcode from 'qrcode-generator';
@@ -41,6 +41,8 @@ const ERRORS: Partial<Record<ErrorCode, string>> = {
   INVALID_PLAY: '出牌不符合规则',
   MUST_PLAY: '有牌必出，不能跳过',
   INVALID_BID: '叫分无效',
+  INVALID_DOUBLE: '加倍无效，请在限时内选择一次',
+  INVALID_ACTION: '当前不能执行此操作',
   COMPARE_TOO_EARLY: '第 2 轮起才能比牌',
   RATE_LIMITED: '操作太快了',
 };
@@ -140,15 +142,18 @@ export interface DockStatus {
   y?: number;
   size?: number;
   bold?: boolean;
+  countdown?: boolean;
   maxWidth?: number;
 }
 
 export interface SeatCards {
   shown?: Card[];
+  open?: number[];
   backs?: boolean;
   looked?: boolean;
   /** Community cards that complete a shown hand. */
   board?: number[];
+  board2?: number[];
 }
 
 export type BubbleTone = 'call' | 'raise' | 'gold' | 'muted';
@@ -418,8 +423,8 @@ export class TableView {
 
   protected handleGameKey(code: string, key: string, me: any): boolean {
     const { phase, turnSeat, round, level } = this.state;
-    if (this.menu === 'raise' && ['1', '2', '3'].includes(key)) {
-      const levels = LEVELS.filter((l) => l > level);
+    if (this.menu === 'raise' && ['1', '2', '3', '4', '5'].includes(key)) {
+      const levels = zjhLevels(this.state.maxLevel).filter((l) => l > level);
       const chosen = levels[Number(key) - 1];
       if (chosen !== undefined) {
         sfx.unlock();
@@ -442,7 +447,7 @@ export class TableView {
       this.play('call');
       return true;
     }
-    if (lower === 'r' && myTurn && level < LEVELS[LEVELS.length - 1]) {
+    if (lower === 'r' && myTurn && level < this.state.maxLevel) {
       sfx.unlock();
       sfx.play('tap');
       this.setMenu('raise');
@@ -558,7 +563,9 @@ export class TableView {
   private actionKey() {
     const { phase, handNo, turnSeq, hostSeat } = this.state;
     const me = this.me();
-    return JSON.stringify([phase, handNo, turnSeq, hostSeat, me?.ready, me?.looked]);
+    return JSON.stringify([
+      phase, handNo, turnSeq, hostSeat, me?.ready, me?.looked, me?.double, Boolean(me?.open?.length),
+    ]);
   }
 
   protected get blocked() {
@@ -621,7 +628,9 @@ export class TableView {
     return '';
   }
 
-  protected drawExtraSeatMarks(_layer: Node, _player: any, _r: number, _wide: boolean) {}
+  protected extraSeatMarksKey(_player: PublicPlayer): unknown { return null; }
+
+  protected drawExtraSeatMarks(_layer: Node, _player: PublicPlayer, _r: number, _wide: boolean) {}
 
   protected opponentSlots(count: number, wide: boolean): SeatSlot[] {
     return (wide ? LANDSCAPE_OPPONENTS : PORTRAIT_OPPONENTS)[count];
@@ -687,7 +696,7 @@ export class TableView {
   private requestLevel(level: number) {
     const me = this.me();
     if (!me || this.menu !== 'raise' || this.state.phase !== 'BETTING' || this.state.turnSeat !== me.seat) return;
-    if (level === LEVELS[LEVELS.length - 1] && Date.now() >= this.topBetConfirmUntil) {
+    if (level === this.state.maxLevel && Date.now() >= this.topBetConfirmUntil) {
       this.topBetConfirmUntil = Date.now() + 3200;
       this.toast(`最高档 ${level * (me.looked ? 2 : 1) * this.state.baseStake} 分，再点一次确认`);
       this.render();
@@ -1012,7 +1021,7 @@ export class TableView {
     const key = waiting ? null : [phase, round, level, handNo >= totalHands];
     this.part(this.center, 'status', key, (layer) => {
       if (waiting) return;
-      let subText = `第 ${round} 轮  ·  单注 ${level}`;
+      let subText = `第 ${round}/${this.state.maxRound} 轮  ·  单注 ${level}`;
       let subBorder = THEME.border;
       let subColor = THEME.text;
       if (phase === 'COMPARING') {
@@ -1097,7 +1106,7 @@ export class TableView {
     const isDealer = this.showDealerPuck() && phase !== 'WAITING' && dealerSeat === n;
     const isHost = hostSeat === n;
     const ready = phase === 'WAITING' && player.ready;
-    part('marks', [status, isDealer, isHost, ready, this.state.landlordSeat, player.bid, phase], (layer) => {
+    part('marks', [status, isDealer, isHost, ready, phase, this.extraSeatMarksKey(player)], (layer) => {
       if (status) badge(layer, status.text, 0, status.y ?? 0, status);
       if (isDealer) {
         const puck = circle(layer, -r + 2, r - 5, wide ? 14 : 17, THEME.primary, 255, THEME.goldBright, 2);
@@ -1632,6 +1641,8 @@ export class TableView {
     if (!me) return;
     const { phase, handNo, turnSeat } = this.state;
     const { edge } = getViewport();
+    const dockW = this.dockWidth(wide);
+    const myTurn = this.isTurnPhase() && turnSeat === me.seat;
 
     const cooling = this.emojiCooldownUntil > Date.now();
     const open = this.menu === 'emoji';
@@ -1658,20 +1669,6 @@ export class TableView {
       return (now) => { left.string = `${Math.ceil((this.emojiCooldownUntil - now) / 1000)}s`; };
     });
 
-    // Bottom Control Dock surface
-    const myTurn = this.isTurnPhase() && turnSeat === me.seat;
-    const dockW = this.dockWidth(wide);
-    this.part(this.bar, 'dock', myTurn, (layer) => {
-      panel(layer, 0, 0, dockW, wide ? 92 : 154, {
-        fill: '#071b14',
-        alpha: 242,
-        radius: wide ? 22 : 26,
-        border: myTurn ? THEME.gold : THEME.border,
-        borderAlpha: myTurn ? 225 : 140,
-        shadow: true,
-      });
-    }).setPosition(0, wide ? -310 : -586 - edge);
-
     let content: { status: DockStatus; buttons: ButtonOptions[] };
     if (phase === 'WAITING' && handNo === 0) {
       content = this.waitingBar(me, wide);
@@ -1681,17 +1678,35 @@ export class TableView {
       content = this.actionBar(me, myTurn, wide);
     }
     const { status, buttons } = content;
+
+    // Bottom Control Dock surface
+    const active = myTurn || Boolean(status.countdown && buttons.length);
+    this.part(this.bar, 'dock', active, (layer) => {
+      panel(layer, 0, 0, dockW, wide ? 92 : 154, {
+        fill: '#071b14',
+        alpha: 242,
+        radius: wide ? 22 : 26,
+        border: active ? THEME.gold : THEME.border,
+        borderAlpha: active ? 225 : 140,
+        shadow: true,
+      });
+    }).setPosition(0, wide ? -310 : -586 - edge);
+
+    const timed = myTurn || status.countdown;
     const settling = phase === 'SETTLING';
-    this.part(this.bar, 'action-status', [status, myTurn, settling], (layer) => {
+    this.part(this.bar, 'action-status', [status, timed, settling], (layer) => {
       if (!status.text) return;
       const text = label(layer, status.text, status.x ?? 0, status.y ?? (wide ? 32 : 52), status.size ?? (wide ? 17 : 22), status.fill, {
-        bold: status.bold ?? (myTurn || settling),
+        bold: status.bold ?? (timed || settling),
         maxWidth: status.maxWidth ?? dockW - 40,
       });
       if (settling) return () => { text.string = this.settleText(); };
-      if (!myTurn) return;
+      if (!timed) return;
+      let drawn = -1;
       return (now) => {
         const sec = Math.ceil(this.turnLeft(now) / 1000);
+        if (sec === drawn) return;
+        drawn = sec;
         text.string = sec > 0 ? `${status.text}  ·  ${sec} 秒` : '时间到，等待结果…';
         text.color = color(sec <= 5 ? THEME.coral : THEME.goldBright);
       };
@@ -1768,7 +1783,7 @@ export class TableView {
     const multiplier = me.looked ? 2 : 1;
     const canCompare = myTurn && round >= 2 && this.targets().length > 0;
     const canLook = phase === 'BETTING' && me.status === 'active' && !me.looked;
-    const topped = level >= LEVELS[LEVELS.length - 1];
+    const topped = level >= this.state.maxLevel;
     const foldArmed = myTurn && this.foldConfirmUntil > Date.now();
 
     const actions = [
@@ -2217,12 +2232,13 @@ export class TableView {
         const boxY = nextY - (boxH - btnH) / 2;
         const rulesBox = rect(modal, 0, boxY, 472, boxH, THEME.bgDeep, 16, 225, THEME.border, 1.5, 160);
         const lines = this.ruleLines();
+        const ruleStep = (wide ? 116 : 144) / Math.max(4, lines.length - 1);
         lines.forEach((line, idx) => {
           label(
             rulesBox,
             line.text,
             -214,
-            (wide ? 58 : 72) - idx * (wide ? 29 : 36),
+            (wide ? 58 : 72) - idx * ruleStep,
             wide ? 17 : 20,
             line.highlight ? THEME.gold : THEME.text,
             { align: 'left', maxWidth: 428 },
@@ -2300,10 +2316,11 @@ export class TableView {
 
     if (this.menu === 'raise' && me) {
       backdrop(layer, 75, () => this.setMenu(''));
-      const levels = LEVELS.filter((l) => l > this.state.level);
+      const levels = zjhLevels(this.state.maxLevel).filter((l) => l > this.state.level);
       const mult = me.looked ? 2 : 1;
-      const itemW = wide ? 140 : 144;
-      const itemStep = wide ? 154 : 156;
+      // A cap of 32 offers more levels than a portrait screen fits at full width.
+      const itemStep = wide ? 154 : Math.min(156, Math.floor(682 / levels.length));
+      const itemW = itemStep - (wide ? 14 : 12);
       const trayW = Math.max(220, levels.length * itemStep + 36);
       const tray = panel(layer, 0, wide ? -210 : -446 - getViewport().edge, trayW, wide ? 92 : 118, {
         fill: THEME.panel,
@@ -2317,7 +2334,7 @@ export class TableView {
         button(tray, {
           name: `level${l}`,
           text: `${l * mult * this.state.baseStake} 分`,
-          subtext: this.topBetConfirmUntil && l === LEVELS[LEVELS.length - 1] ? '确认加注' : `档位 ${l}`,
+          subtext: this.topBetConfirmUntil && l === this.state.maxLevel ? '确认加注' : `档位 ${l}`,
           hotkey: String(i + 1),
           x: bx,
           y: 0,

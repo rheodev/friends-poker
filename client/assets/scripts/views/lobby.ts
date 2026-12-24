@@ -1,5 +1,14 @@
 import { Graphics, Node, tween, Vec3 } from 'cc';
-import { loadGame, loadProfile, roomInUrl, saveGame, type RoomConfig } from '../net/session';
+import {
+  CHOICES,
+  loadGame,
+  loadOptions,
+  loadProfile,
+  roomInUrl,
+  saveGame,
+  saveOptions,
+  type RoomConfig,
+} from '../net/session';
 import type { Card, GameType } from '../shared/protocol';
 import { getViewport } from '../widgets/layout';
 import { AVATARS, avatar, card, drawParlourBackdrop } from '../widgets/pieces';
@@ -106,7 +115,7 @@ const GAME_CARDS: GameCardMeta[] = [
     title: '德州扑克',
     players: '2–6 人',
     tagline: '无限注边池对决',
-    ruleHint: '小盲 1 / 大盲 2 · 带入 200',
+    ruleHint: '无限注 · 边池',
     cta: '创建德州扑克房',
     felt: '#0e2d49',
     glow: '#2a6aa0',
@@ -178,13 +187,9 @@ function extractRoomCode(raw: string): string {
 export function initialForm(): LobbyForm {
   const profile = loadProfile();
   return {
-    game: loadGame(),
+    ...loadOptions(loadGame()),
     nickname: profile?.nickname ?? randomNickname(),
     avatar: profile?.avatar ?? Math.floor(Math.random() * AVATARS.length),
-    totalHands: 10,
-    baseStake: 1,
-    turnSeconds: 20,
-    rule235: false,
     code: roomInUrl(),
     profileOpen: false,
   };
@@ -530,7 +535,7 @@ function drawGames(root: Node, form: LobbyForm, actions: LobbyActions, wide: boo
     const [x, y] = slots[i];
     drawGameCard(root, meta, x, y, w, h, meta.id === form.game, wide, () => {
       if (form.game === meta.id) return;
-      form.game = meta.id;
+      Object.assign(form, loadOptions(meta.id));
       saveGame(meta.id);
       actions.redraw();
     });
@@ -538,11 +543,72 @@ function drawGames(root: Node, form: LobbyForm, actions: LobbyActions, wide: boo
   lastSelectedGame = form.game;
 }
 
+type OptionKey = keyof typeof CHOICES;
+
+interface OptionRow {
+  key: OptionKey;
+  title: string;
+  text(value: any): string;
+  /** Button name prefix when it differs from the key. */
+  name?: string;
+}
+
+const COMMON_ROWS: OptionRow[] = [
+  { key: 'totalHands', name: 'hands', title: '局数', text: (v) => `${v}局` },
+  { key: 'baseStake', title: '底分', text: (v) => `${v}分` },
+  { key: 'turnSeconds', title: '限时', text: (v) => `${v}秒` },
+];
+
+const GAME_ROWS: Record<GameType, OptionRow[]> = {
+  zjh: [
+    { key: 'maxLevel', title: '封顶', text: (v) => `${v}` },
+    { key: 'maxRound', title: '轮数', text: (v) => `${v}轮` },
+  ],
+  holdem: [
+    { key: 'bigBlind', title: '盲注', text: (v) => `${v / 2}/${v}` },
+    { key: 'buyInBB', title: '带入', text: (v) => `${v}BB` },
+  ],
+  ddz: [
+    { key: 'ddzMode', title: '叫法', text: (v) => (v === 'rob' ? '抢地主' : '叫分') },
+    { key: 'ddzCap', title: '封顶', text: (v) => (v ? `${v}倍` : '不封顶') },
+  ],
+  pdk: [],
+};
+
+const GAME_TOGGLES: Record<GameType, { key: OptionKey; text: string }[]> = {
+  zjh: [{ key: 'rule235', text: '235' }],
+  holdem: [{ key: 'runTwice', text: '发两次' }],
+  ddz: [{ key: 'ddzDouble', text: '加倍' }, { key: 'ddzShow', text: '明牌' }],
+  pdk: [],
+};
+
+/** One line under the game name, following the current choices. */
+function ruleSummary(form: LobbyForm): string {
+  if (form.game === 'zjh') return form.rule235 ? '杂色 235 胜豹子' : '豹子 > 同花顺 > 金花';
+  if (form.game === 'holdem') {
+    return `小盲 ${form.bigBlind / 2} / 大盲 ${form.bigBlind} · 带入 ${form.bigBlind * form.buyInBB}`;
+  }
+  if (form.game === 'ddz') {
+    const mode = form.ddzMode === 'rob' ? '抢地主翻倍' : '叫分翻倍';
+    return `${mode} · ${form.ddzCap ? `封顶 ${form.ddzCap} 倍` : '不封顶'}`;
+  }
+  return getGameMeta(form.game).ruleHint;
+}
+
+/** Game-specific rows make the card taller; it grows downward and pushes the join card. */
+function createBox(game: GameType, wide: boolean) {
+  const extra = GAME_ROWS[game].length;
+  const step = wide ? (extra ? 46 : 56) : extra ? 60 : 62;
+  const height = (wide ? 396 : 392) + (wide ? 32 : 58) * extra;
+  const top = wide ? 240 : extra ? 62 : 56;
+  return { extra, step, height, top };
+}
+
 function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: boolean) {
   const meta = getGameMeta(form.game);
+  const { extra, step, height: boxH, top } = createBox(form.game, wide);
   const boxW = wide ? 416 : 676;
-  const boxH = wide ? 396 : 392;
-  const box = panel(root, wide ? 372 : 0, wide ? 42 : -140, boxW, boxH, {
+  const box = panel(root, wide ? 372 : 0, top - boxH / 2, boxW, boxH, {
     fill: THEME.panel,
     alpha: 238,
     radius: wide ? 24 : 26,
@@ -550,48 +616,54 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
   });
 
   const innerW = wide ? 368 : 612;
-  const zjh = form.game === 'zjh';
-  const topY = wide ? 158 : 152;
+  const topY = boxH / 2 - (wide ? 40 : 44);
+  const toggles = GAME_TOGGLES[form.game];
+  const toggleW = toggles.length > 1 ? (wide ? 88 : 136) : wide ? 108 : 136;
+  const toggleGap = wide ? 6 : 10;
+  const togglesW = toggles.length * toggleW + Math.max(0, toggles.length - 1) * toggleGap;
 
-  // Top header row: active game name + rule hint or 235 toggle
-  label(box, meta.title, -innerW / 2, topY + (zjh ? 11 : 0), wide ? 22 : 26, THEME.goldBright, {
+  // Top header row: active game name + rule summary and its switches
+  label(box, meta.title, -innerW / 2, topY + (toggles.length ? 11 : 0), wide ? 22 : 26, THEME.goldBright, {
     bold: true,
     align: 'left',
     maxWidth: wide ? 128 : 180,
   });
 
-  if (zjh) {
-    const zjhRule = form.rule235 ? '杂色 235 胜豹子' : '豹子 > 同花顺 > 金花';
-    label(box, zjhRule, -innerW / 2, topY - (wide ? 13 : 16), wide ? 13 : 16, THEME.muted, {
+  if (toggles.length) {
+    label(box, ruleSummary(form), -innerW / 2, topY - (wide ? 13 : 16), wide ? 13 : 16, THEME.muted, {
       align: 'left',
-      maxWidth: wide ? 236 : 360,
+      maxWidth: Math.min(wide ? 236 : 360, innerW - togglesW - 8),
     });
-    button(box, {
-      name: 'rule235',
-      text: form.rule235 ? '235 开' : '235 关',
-      x: innerW / 2 - (wide ? 54 : 68),
-      y: topY,
-      width: wide ? 108 : 136,
-      height: wide ? 38 : 46,
-      radius: 12,
-      size: wide ? 17 : 21,
-      fill: form.rule235 ? THEME.amber : THEME.panelSoft,
-      border: form.rule235 ? THEME.goldBright : THEME.border,
-      textFill: form.rule235 ? THEME.bgDeep : THEME.muted,
-      onClick: () => {
-        form.rule235 = !form.rule235;
-        actions.redraw();
-      },
+    toggles.forEach(({ key, text }, i) => {
+      const on = Boolean(form[key]);
+      button(box, {
+        name: key,
+        text: `${text} ${on ? '开' : '关'}`,
+        x: innerW / 2 - togglesW + toggleW / 2 + i * (toggleW + toggleGap),
+        y: topY,
+        width: toggleW,
+        height: wide ? 38 : 46,
+        radius: 12,
+        size: wide ? 17 : 21,
+        fill: on ? THEME.amber : THEME.panelSoft,
+        border: on ? THEME.goldBright : THEME.border,
+        textFill: on ? THEME.bgDeep : THEME.muted,
+        onClick: () => {
+          (form as any)[key] = !on;
+          saveOptions(form);
+          actions.redraw();
+        },
+      });
     });
   } else {
-    label(box, meta.ruleHint, innerW / 2, topY, wide ? 15 : 19, THEME.muted, {
+    label(box, ruleSummary(form), innerW / 2, topY, wide ? 15 : 19, THEME.muted, {
       align: 'right',
       maxWidth: wide ? 226 : 390,
     });
   }
 
   // Subtle horizontal divider
-  const divY = wide ? 120 : 114;
+  const divY = topY - 38;
   const div = node(box, 0, divY).addComponent(Graphics);
   div.strokeColor = color(THEME.border, 125);
   div.lineWidth = 1.5;
@@ -599,30 +671,28 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
   div.lineTo(innerW / 2, 0);
   div.stroke();
 
-  const btnW = wide ? 86 : 150;
-  const btnGap = wide ? 8 : 12;
-  const btnH = wide ? 44 : 52;
+  const groupW = wide ? 310 : 512;
+  const gap = wide ? 6 : 10;
+  const btnH = wide ? (extra ? 40 : 44) : 52;
   const fontSize = wide ? 18 : 23;
   const labelSize = wide ? 19 : 24;
-  const groupStartX = innerW / 2 - (btnW * 3 + btnGap * 2) + btnW / 2;
+  const firstY = divY - (wide ? (extra ? 38 : 40) : 38);
+  const rows = [...COMMON_ROWS, ...GAME_ROWS[form.game]];
 
-  function row<K extends 'totalHands' | 'baseStake' | 'turnSeconds'>(
-    key: K,
-    title: string,
-    values: LobbyForm[K][],
-    y: number,
-    unit: string,
-  ) {
+  rows.forEach(({ key, title, text, name = key }, r) => {
+    const y = firstY - r * step;
+    const values: readonly unknown[] = CHOICES[key];
+    const btnW = (groupW - gap * (values.length - 1)) / values.length;
     label(box, title, -innerW / 2, y, labelSize, THEME.text, {
       align: 'left',
-      maxWidth: wide ? 84 : 118,
+      maxWidth: innerW - groupW - 8,
     });
     values.forEach((value, i) => {
       const active = form[key] === value;
       button(box, {
-        name: `${key === 'totalHands' ? 'hands' : key}${value}`,
-        text: `${value}${unit}`,
-        x: groupStartX + i * (btnW + btnGap),
+        name: `${name}${value}`,
+        text: text(value),
+        x: innerW / 2 - groupW + btnW / 2 + i * (btnW + gap),
         y,
         width: btnW,
         height: btnH,
@@ -633,20 +703,24 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
         textFill: active ? THEME.goldBright : THEME.muted,
         onClick: () => {
           if (active) return;
-          form[key] = value;
+          (form as any)[key] = value;
+          saveOptions(form);
           actions.redraw();
         },
       });
     });
-  }
-
-  row('totalHands', '局数', [5, 10, 20], wide ? 80 : 76, '局');
-  row('baseStake', '底分', [1, 2, 5], wide ? 24 : 14, '分');
-  row('turnSeconds', '限时', [10, 20, 30], wide ? -32 : -48, '秒');
+  });
 
   // Compact live summary above CTA
-  const summary = `${form.totalHands} 局 · 底分 ${form.baseStake} · ${form.turnSeconds} 秒${zjh && form.rule235 ? ' · 235' : ''}`;
-  label(box, summary, 0, wide ? -76 : -84, wide ? 15 : 18, THEME.muted, { maxWidth: innerW });
+  const summary = [
+    `${form.totalHands} 局`, `底分 ${form.baseStake}`, `${form.turnSeconds} 秒`,
+    ...(form.game === 'zjh' && form.rule235 ? ['235'] : []),
+    ...(form.game === 'holdem' && form.runTwice ? ['发两次'] : []),
+    ...(form.game === 'ddz' && form.ddzDouble ? ['加倍'] : []),
+    ...(form.game === 'ddz' && form.ddzShow ? ['明牌'] : []),
+  ].join(' · ');
+  const bottom = -boxH / 2;
+  label(box, summary, 0, bottom + (wide ? 122 : 112), wide ? 15 : 18, THEME.muted, { maxWidth: innerW });
 
   // Primary CTA button reflecting active game
   button(box, {
@@ -654,7 +728,7 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
     text: meta.cta,
     hotkey: 'Enter',
     x: 0,
-    y: wide ? -128 : -136,
+    y: bottom + (wide ? 70 : 60),
     width: innerW,
     height: wide ? 64 : 74,
     radius: 18,
@@ -666,8 +740,10 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
 }
 
 function drawJoin(root: Node, form: LobbyForm, actions: LobbyActions, wide: boolean) {
+  const box = createBox(form.game, wide);
+  const createBottom = box.top - box.height;
   if (wide) {
-    const joinCard = panel(root, 372, -224, 416, 104, {
+    const joinCard = panel(root, 372, createBottom - 16 - 52, 416, 104, {
       fill: THEME.panel,
       alpha: 238,
       radius: 24,
@@ -705,7 +781,7 @@ function drawJoin(root: Node, form: LobbyForm, actions: LobbyActions, wide: bool
     return;
   }
 
-  const joinCard = panel(root, 0, -430, 676, 140, {
+  const joinCard = panel(root, 0, createBottom - (box.extra ? 16 : 24) - 70, 676, 140, {
     fill: THEME.panel,
     alpha: 238,
     radius: 26,
@@ -919,10 +995,11 @@ export function renderLobby(root: Node, form: LobbyForm, actions: LobbyActions) 
   section(
     root,
     'create',
-    [form.game, form.totalHands, form.baseStake, form.turnSeconds, form.rule235],
+    [form.game, ...Object.keys(CHOICES).map((key) => form[key as keyof typeof CHOICES])],
     (layer) => renderCreate(layer, form, actions, vp.landscape),
   );
-  section(root, 'join', null, (layer) => drawJoin(layer, form, actions, vp.landscape));
+  // Keyed by row count only: redrawing would drop a half-typed room number.
+  section(root, 'join', createBox(form.game, vp.landscape).height, (layer) => drawJoin(layer, form, actions, vp.landscape));
   section(root, 'profile-modal', Boolean(form.profileOpen), (layer) =>
     drawProfileModal(layer, form, actions, vp.landscape),
   );

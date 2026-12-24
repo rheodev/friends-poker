@@ -33,6 +33,8 @@ export interface Timings {
   kittyReveal?: number;
   /** Pause before redealing after all three players pass bidding in Dou Dizhu. */
   redeal?: number;
+  /** Shared countdown for the Dou Dizhu doubling choices. */
+  doubling?: number;
 }
 
 export const DEFAULT_TIMINGS: Timings = {
@@ -48,6 +50,7 @@ export const DEFAULT_TIMINGS: Timings = {
   trustee: 1_500,
   kittyReveal: 1_200,
   redeal: 1_200,
+  doubling: 5_000,
 };
 
 export interface Clock {
@@ -100,11 +103,22 @@ export interface BaseTableOptions {
 export interface GamePublicFields {
   game: GameType;
   rule235: boolean;
+  maxLevel?: number;
+  maxRound?: number;
+  bigBlind?: number;
+  buyIn?: number;
+  runTwice?: boolean;
+  ddzMode?: string;
+  ddzDouble?: boolean;
+  ddzShow?: boolean;
+  ddzCap?: number;
+  robCount?: number;
   turnSeat: number;
   round: number;
   level: number;
   pot: number;
   board: number[];
+  board2?: number[];
   currentBet: number;
   minRaise: number;
   lastPlay?: number[];
@@ -123,6 +137,9 @@ export interface PlayerPublicFields {
   acted: boolean;
   cardCount?: number;
   bid?: number;
+  robAct?: number;
+  double?: number;
+  open?: number[];
   passed?: boolean;
   lastPlayed?: number[];
   trustee?: boolean;
@@ -200,6 +217,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
     member.ready = false;
     this.startGrace(member);
     this.watchIdle();
+    this.onDisconnect(member);
     this.options.io.changed();
   }
 
@@ -317,15 +335,26 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
       baseStake: this.baseStake,
       turnSeconds: this.turnMs / 1000,
       rule235: game.rule235,
+      maxLevel: game.maxLevel ?? 0,
+      maxRound: game.maxRound ?? 0,
+      bigBlind: game.bigBlind ?? 0,
+      buyIn: game.buyIn ?? 0,
+      runTwice: game.runTwice ?? false,
+      ddzMode: game.ddzMode ?? '',
+      ddzDouble: game.ddzDouble ?? false,
+      ddzShow: game.ddzShow ?? false,
+      ddzCap: game.ddzCap ?? 0,
+      robCount: game.robCount ?? 0,
       dealerSeat: this.dealerSeat,
       turnSeat: turning ? game.turnSeat : -1,
       turnSeq: this.turnSeq,
-      deadline: turning || this.phase === 'SETTLING' ? this.deadline : 0,
+      deadline: turning || this.phase === 'DOUBLING' || this.phase === 'SETTLING' ? this.deadline : 0,
       serverTime: this.options.clock.now(),
       round: game.round,
       level: game.level,
       pot: game.pot,
       board: game.board,
+      board2: game.board2 ?? [],
       currentBet: game.currentBet,
       minRaise: game.minRaise,
       lastPlay: game.lastPlay ?? [],
@@ -351,6 +380,9 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
           acted: extra.acted,
           cardCount: extra.cardCount ?? 0,
           bid: extra.bid ?? -1,
+          robAct: extra.robAct ?? -1,
+          double: extra.double ?? 0,
+          open: extra.open ?? [],
           passed: extra.passed ?? false,
           lastPlayed: extra.lastPlayed ?? [],
           trustee: extra.trustee ?? false,
@@ -374,6 +406,7 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
   protected isTurnPhase(): boolean { return this.phase === 'BETTING'; }
 
   protected onSeatCreated(_member: Member): void {}
+  protected onDisconnect(_member: Member): void {}
   protected onSettled(_message: SettleMessage, _savedOk: boolean): void {}
 
   protected abstract pickDealer(seats: number[]): number;

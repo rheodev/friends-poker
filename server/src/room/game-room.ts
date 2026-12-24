@@ -1,5 +1,5 @@
 import { Room, ServerError, type AuthContext, type Client } from '@colyseus/core';
-import { GameError, MAX_SEATS, type GameType } from '@fgf/core';
+import { DEFAULT_RULES, gameRules, GameError, MAX_SEATS, type GameType, type RoomRules } from '@fgf/core';
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 import { authenticate } from '../auth';
@@ -48,6 +48,9 @@ const DDZ_COMMANDS: Record<string, z.ZodTypeAny> = {
     turnSeq,
     score: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]),
   }),
+  rob: z.strictObject({ turnSeq, want: z.boolean() }),
+  double: z.strictObject({ factor: z.union([z.literal(1), z.literal(2), z.literal(4)]) }),
+  show: z.strictObject({ turnSeq }),
   play: z.strictObject({
     turnSeq,
     cards: z.array(z.number().int().min(0).max(53)).min(1).max(20),
@@ -70,7 +73,7 @@ export interface RoomDeps {
   maxMessagesPerSecond: number;
 }
 
-export interface CreateOptions {
+export interface CreateOptions extends Partial<RoomRules> {
   host: PlayerRecord;
   game?: GameType;
   totalHands: number;
@@ -96,7 +99,9 @@ export function createGameRoom(deps: RoomDeps) {
       return player;
     }
 
-    onCreate({ host, game = 'zjh', totalHands, baseStake, turnSeconds, rule235 }: CreateOptions) {
+    onCreate(options: CreateOptions) {
+      const { host, game = 'zjh', totalHands, baseStake, turnSeconds, rule235 } = options;
+      const rules: RoomRules = { ...DEFAULT_RULES, ...gameRules(game, options) };
       const normalized235 = game === 'zjh' ? rule235 : false;
       this.code = deps.db.createRoom(this.roomId, host.id, {
         game,
@@ -104,6 +109,7 @@ export function createGameRoom(deps: RoomDeps) {
         baseStake,
         turnSeconds,
         rule235: normalized235,
+        ...rules,
       });
       const clock: Clock = {
         now: Date.now,
@@ -134,12 +140,28 @@ export function createGameRoom(deps: RoomDeps) {
       };
       this.table =
         game === 'holdem'
-          ? new HoldemTable(baseOptions)
+          ? new HoldemTable({
+              ...baseOptions,
+              bigBlind: rules.bigBlind,
+              buyInBB: rules.buyInBB,
+              runTwice: rules.runTwice,
+            })
           : game === 'ddz'
-            ? new DdzTable(baseOptions)
+            ? new DdzTable({
+                ...baseOptions,
+                ddzMode: rules.ddzMode,
+                ddzDouble: rules.ddzDouble,
+                ddzShow: rules.ddzShow,
+                ddzCap: rules.ddzCap,
+              })
             : game === 'pdk'
               ? new PdkTable(baseOptions)
-              : new Table({ ...baseOptions, rule235: normalized235 });
+              : new Table({
+                  ...baseOptions,
+                  rule235: normalized235,
+                  maxLevel: rules.maxLevel,
+                  maxRound: rules.maxRound,
+                });
       syncState(this.state, this.table.publicState());
 
       const commands =
@@ -154,7 +176,12 @@ export function createGameRoom(deps: RoomDeps) {
         this.onMessage(type, (client, payload) => {
           if (this.clientOf(client.auth.id) !== client) return;
           const parsed = shape.safeParse(payload ?? {});
-          if (!parsed.success) return client.send('error', { code: 'INVALID_ACTION' });
+          if (!parsed.success) {
+            const code = type === 'double' && parsed.error.issues.some((issue) => issue.path[0] === 'factor')
+              ? 'INVALID_DOUBLE'
+              : 'INVALID_ACTION';
+            return client.send('error', { code });
+          }
           this.guard(() => {
             try {
               this.table.handle(client.auth.id, { type, ...(parsed.data as object) });
