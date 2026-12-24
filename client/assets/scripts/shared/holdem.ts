@@ -440,6 +440,8 @@ export function advanceStreet(current: HoldemState): HoldemApplied {
 }
 
 export function forfeitHoldem(current: HoldemState, seat: number): HoldemApplied {
+  // Once both boards are locked in, disconnecting cannot change who contests them.
+  if (current.splitFrom >= 0) return { state: current, events: [] };
   const player = current.players.find((p) => p.seat === seat);
   if (current.result || player?.status !== 'active') return { state: current, events: [] };
 

@@ -564,6 +564,19 @@ describe('holdem run it twice', () => {
     expect(state.result!.deltas).toEqual({ 0: 1, 1: -1, 2: 0 });
   });
 
+  it.each([false, true])('keeps both players eligible when a disconnect expires after the split (flop dealt: %s)', (flopDealt) => {
+    let state = start(['As Ah', 'Ks Kh'], `${boardA} ${boardB}`, [100, 10]);
+    state = act(state, { type: 'raise', amount: 10 });
+    state = act(state, { type: 'call' });
+    if (flopDealt) state = advanceStreet(state).state;
+
+    const settled = runOut(forfeitHoldem(state, 0).state);
+    expect(settled.result?.runs).toEqual([
+      { board: cards(boardA), pots: [{ amount: 10, winners: [0] }] },
+      { board: cards(boardB), pots: [{ amount: 10, winners: [1] }] },
+    ]);
+  });
+
   it.each([
     { street: 'flop', shared: 3 },
     { street: 'turn', shared: 4 },

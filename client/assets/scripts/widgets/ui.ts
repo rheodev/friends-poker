@@ -811,7 +811,11 @@ export function slider(parent: Node, options: SliderOptions): SliderHandle {
     const local = transform.convertToNodeSpaceAR(new Vec3(uiPos.x, uiPos.y, 0));
     if (event.type === Node.EventType.TOUCH_START) {
       const offset = local.x - knob.position.x;
-      grabOffset = Math.abs(offset) <= knobR ? offset : 0;
+      if (Math.abs(offset) <= knobR) {
+        grabOffset = offset;
+        return;
+      }
+      grabOffset = 0;
     }
     const ratio = Math.max(0, Math.min(1, (local.x - grabOffset + trackW / 2) / trackW));
     // The far end is always the maximum, even when it is not a whole step away.
