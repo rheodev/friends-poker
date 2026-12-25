@@ -7,3 +7,4 @@ dist/
 .DS_Store
 .vitest/
 deploy/backups/
+release/

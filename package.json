@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "pnpm --filter @fgf/server start",
     "sync:shared": "node scripts/sync-shared.mjs",
-    "build:client": "node scripts/build-client.mjs"
+    "build:client": "node scripts/build-client.mjs",
+    "pack:deploy": "node scripts/pack-deploy.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

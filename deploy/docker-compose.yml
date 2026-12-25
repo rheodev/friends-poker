@@ -9,26 +9,10 @@ services:
       PORT: 2567
       DATABASE_PATH: /data/game.db
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN in .env}
+    ports:
+      - 127.0.0.1:${PORT:-2567}:2567
     volumes:
       - data:/data
 
-  caddy:
-    image: caddy:2
-    restart: unless-stopped
-    environment:
-      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env}
-    ports:
-      - ${HTTP_PORT:-80}:80
-      - ${HTTPS_PORT:-443}:443
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ../client/build/web-mobile:/srv:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      - server
-
 volumes:
   data:
-  caddy_data:
-  caddy_config:

@@ -1,19 +1,20 @@
-{$SITE_ADDRESS} {
+# 粘贴到 /etc/caddy/Caddyfile，把域名换成自己的，然后 systemctl reload caddy
+game.example.com {
 	encode zstd gzip
 
 	@api path /api/* /matchmake/* /healthz
 	handle @api {
-		reverse_proxy server:2567
+		reverse_proxy 127.0.0.1:2567
 	}
 
 	# Colyseus room sockets live at /{processId}/{roomId}.
 	@websocket header Upgrade websocket
 	handle @websocket {
-		reverse_proxy server:2567
+		reverse_proxy 127.0.0.1:2567
 	}
 
 	handle {
-		root * /srv
+		root * /opt/friends-poker/client/build/web-mobile
 		# Names carrying a content hash never change content; everything else must revalidate.
 		@hashed {
 			file

@@ -44,7 +44,7 @@
 - **共享逻辑**：`@fgf/core`（牌型评估、出牌/比牌规则、协议定义），通过脚本同步至客户端
 - **数据库**：SQLite（`better-sqlite3`）
 - **测试**：Vitest、`tsc --noEmit`
-- **部署**：Docker Compose + Caddy 2（自动申请 HTTPS 证书）
+- **部署**：Docker Compose + 服务器自带的 Caddy 2（自动申请 HTTPS 证书）
 
 ## 目录结构
 
@@ -124,25 +124,27 @@ pnpm typecheck
 
 完整步骤与备份/恢复方法见 [deploy/README.md](deploy/README.md)，简明流程如下：
 
-1. 本机构建网页：`pnpm build:client`
-2. 将项目（含 `client/build/web-mobile`）上传至装有 Docker Compose 的服务器
-3. 将域名解析到服务器并放行 `80` / `443` 端口
-4. 配置环境变量并启动：
+服务器需要已安装 Docker Compose 和 Caddy（系统安装）。
+
+1. 本机打包：`pnpm pack:deploy`，产物在 `release/friends-poker-deploy`
+2. 上传到服务器的 `/opt/friends-poker`，将域名解析到服务器并放行 `80` / `443` 端口
+3. 启动游戏服务：
 
 ```bash
-cd deploy
+cd /opt/friends-poker/deploy
 cp .env.example .env
-# 编辑 .env，填入 SITE_ADDRESS 与 PUBLIC_ORIGIN
+# 编辑 .env，填入 PUBLIC_ORIGIN
 docker compose up -d --build
 ```
+
+4. 把 `deploy/Caddyfile` 粘贴到 `/etc/caddy/Caddyfile`，改成自己的域名，然后 `sudo systemctl reload caddy`
 
 `deploy/.env.example` 配置项：
 
 | 变量 | 说明 |
 |---|---|
-| `SITE_ADDRESS` | 站点域名，Caddy 会自动申请 HTTPS 证书 |
 | `PUBLIC_ORIGIN` | 允许访问的完整网页来源（如 `https://game.example.com`） |
-| `HTTP_PORT` / `HTTPS_PORT` | 可选，默认 `80` / `443` |
+| `PORT` | 可选，游戏服务在本机监听的端口，默认 `2567` |
 
 ## 开源协议
 
