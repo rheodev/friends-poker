@@ -21,9 +21,14 @@ export async function startServer(options: AppOptions) {
   const server = new Server({
     transport: new WebSocketTransport({ maxPayload: 4096 }),
     greet: false,
-    express: (app) =>
-      registerRoutes(app, { db, limits, publicOrigin: options.publicOrigin }),
+    express: (app) => registerRoutes(app, { db, limits }),
   });
+  // Colyseus answers every preflight and stamps CORS headers on every response before
+  // Express runs, echoing the request origin by default.
+  const { publicOrigin } = options;
+  if (publicOrigin) {
+    matchMaker.controller.getCorsHeaders = () => ({ 'Access-Control-Allow-Origin': publicOrigin });
+  }
   // Rooms are created only through POST /api/rooms.
   matchMaker.controller.exposedMethods = ['joinById', 'reconnect'];
   server.define(

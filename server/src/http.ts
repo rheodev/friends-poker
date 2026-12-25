@@ -63,22 +63,11 @@ function rateLimit(perMinute: number) {
 
 export function registerRoutes(
   app: Application,
-  { db, limits, publicOrigin }: { db: Db; limits: Limits; publicOrigin?: string },
+  { db, limits }: { db: Db; limits: Limits },
 ) {
   // Only the reverse proxy on the private network may set the client address.
   app.set('trust proxy', 'loopback, uniquelocal');
 
-  app.use('/api', (req, res, next) => {
-    if (publicOrigin) {
-      res.set({
-        'Access-Control-Allow-Origin': publicOrigin,
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      });
-    }
-    if (req.method === 'OPTIONS') return void res.sendStatus(204);
-    next();
-  });
   app.use('/api', express.json({ limit: '2kb' }));
 
   const requirePlayer = (req: Request, res: Response, next: NextFunction) => {

@@ -105,6 +105,18 @@ describe('over the network', () => {
     expect((await repeat(tokens[0], 'tap-2')).body.code).not.toBe(first.body.code);
   });
 
+  it('allows only the public origin across origins', async () => {
+    const origin = 'https://evil.example';
+    const preflight = await fetch(base + '/api/guest', {
+      method: 'OPTIONS',
+      headers: { Origin: origin, 'Access-Control-Request-Method': 'POST' },
+    });
+    const response = await fetch(base + '/healthz', { headers: { Origin: origin } });
+    for (const r of [preflight, response]) {
+      expect(r.headers.get('access-control-allow-origin')).toBe('https://game.example');
+    }
+  });
+
   it('rejects bad tokens and direct room creation', async () => {
     const stranger = new Client(base);
     stranger.auth.token = 'forged';
