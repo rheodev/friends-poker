@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { globSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import './sync-shared.mjs';
@@ -45,9 +45,18 @@ const links = [
   ),
   ...preload('"fetch" crossorigin', 'src/settings.*.json'),
 ];
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const [day, month, year] = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Shanghai', year: '2-digit', month: '2-digit', day: '2-digit',
+}).format(new Date()).split('/');
+const commit = execFileSync('git', ['rev-parse', '--short=7', 'HEAD'], {
+  cwd: project, encoding: 'utf8',
+}).trim();
 const page = `${out}/index.html`;
 writeFileSync(
   page,
-  readFileSync(page, 'utf8').replace('</head>', `  ${links.join('\n  ')}\n</head>`),
+  readFileSync(page, 'utf8')
+    .replace('</head>', `  ${links.join('\n  ')}\n</head>`)
+    .replace('</body>', () => `  <small id="build-version">v${version} · ${year}${month}${day} · ${commit}</small>\n</body>`),
 );
 console.log(`built ${project}/build/web-mobile`);

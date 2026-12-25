@@ -92,6 +92,18 @@ canvas {
   content: "\21bb";
 }
 
+#build-version {
+  position: fixed;
+  right: calc(6px + var(--safe-right, 0px));
+  bottom: calc(4px + var(--safe-bottom, 0px));
+  z-index: 1;
+  color: #8eb5a5;
+  font-size: 9px;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 @keyframes boot {
   to { transform: rotate(360deg); }
 }
@@ -102,6 +114,7 @@ canvas {
 }
 
 :root {
+  --build-version-space: 14px;
   --safe-top: env(safe-area-inset-top);
   --safe-right: env(safe-area-inset-right);
   --safe-bottom: env(safe-area-inset-bottom);

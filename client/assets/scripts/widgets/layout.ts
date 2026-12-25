@@ -46,7 +46,8 @@ function detectFinePointer(): boolean {
 function safeInsets() {
   const css = getComputedStyle(document.documentElement);
   const read = (side: string) => parseFloat(css.getPropertyValue(`--safe-${side}`)) || 0;
-  return { top: read('top'), right: read('right'), bottom: read('bottom'), left: read('left') };
+  const versionSpace = parseFloat(css.getPropertyValue('--build-version-space')) || 0;
+  return { top: read('top'), right: read('right'), bottom: read('bottom') + versionSpace, left: read('left') };
 }
 
 /**
