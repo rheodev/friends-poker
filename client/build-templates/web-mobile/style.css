@@ -104,8 +104,19 @@ canvas {
   pointer-events: none;
 }
 
+html[data-rotated="1"] #build-version {
+  right: auto;
+  left: calc(4px + var(--safe-left, 0px));
+  bottom: calc(6px + var(--safe-bottom, 0px));
+  writing-mode: vertical-rl;
+}
+
 @keyframes boot {
   to { transform: rotate(360deg); }
+}
+
+#GameDiv {
+  flex: none;
 }
 
 #GameDiv, #Cocos3dGameContainer, #GameCanvas {

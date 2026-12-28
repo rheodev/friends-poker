@@ -1,4 +1,4 @@
-import { _decorator, Camera, Component, Node, tween, Vec3 } from 'cc';
+import { _decorator, Camera, Component, Node, screen, tween, Vec3 } from 'cc';
 import { Link } from '../net/link';
 import {
   ApiError,
@@ -11,7 +11,13 @@ import {
   type Profile,
 } from '../net/session';
 import type { GameType, RankEntry } from '../shared/protocol';
-import { getViewport, resetCursor, syncViewport } from '../widgets/layout';
+import {
+  getViewport,
+  resetCursor,
+  syncViewport,
+  toggleOrientationPreference,
+  type ViewportInfo,
+} from '../widgets/layout';
 import { sampleFrame } from '../widgets/quality';
 import { color, label, node, panel, setOpacity, THEME } from '../widgets/ui';
 import { DdzView } from './ddz';
@@ -57,18 +63,25 @@ export class App extends Component {
       this.resizeTimer = null;
       // The on-screen keyboard resizes the page; redrawing would drop the field being edited.
       if (this.editing()) return;
-      const vp = syncViewport();
-      if (!vp.changed) return;
-      this.placeLayers();
-      if (this.mode === 'table' && this.table) {
-        this.table.relayout();
-      } else if (this.mode === 'final' && this.lastRanking.length > 0) {
-        this.showFinal(this.lastRanking);
-      } else if (this.mode === 'lobby') {
-        this.showLobby();
-      }
+      this.applyViewport(syncViewport());
     }, 60);
   };
+
+  private readonly toggleOrientation = () => {
+    this.applyViewport(toggleOrientationPreference());
+  };
+
+  private applyViewport(vp: ViewportInfo) {
+    if (!vp.changed) return;
+    this.placeLayers();
+    if (this.mode === 'table' && this.table) {
+      this.table.relayout();
+    } else if (this.mode === 'final' && this.lastRanking.length > 0) {
+      this.showFinal(this.lastRanking);
+    } else if (this.mode === 'lobby') {
+      this.showLobby();
+    }
+  }
 
   private readonly onVisible = () => {
     if (!document.hidden) this.table?.refresh();
@@ -134,9 +147,12 @@ export class App extends Component {
     document.getElementById('boot')?.remove();
     syncViewport();
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('orientationchange', this.onResize);
+    window.visualViewport?.addEventListener('resize', this.onResize);
     window.addEventListener('focusout', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     document.addEventListener('visibilitychange', this.onVisible);
+    screen.on('orientation-change', this.onResize);
 
     const camera = this.node.getComponentInChildren(Camera)!;
     camera.clearColor = color(THEME.bgDeep);
@@ -151,9 +167,12 @@ export class App extends Component {
 
   onDestroy() {
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('orientationchange', this.onResize);
+    window.visualViewport?.removeEventListener('resize', this.onResize);
     window.removeEventListener('focusout', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     document.removeEventListener('visibilitychange', this.onVisible);
+    screen.off('orientation-change', this.onResize);
     if (this.resizeTimer) clearTimeout(this.resizeTimer);
     this.link?.close();
     resetCursor();
@@ -227,6 +246,7 @@ export class App extends Component {
       },
       create: () => void this.enter(true),
       join: () => void this.enter(false),
+      toggleOrientation: this.toggleOrientation,
     });
   }
 
@@ -311,6 +331,7 @@ export class App extends Component {
         this.leaveRoom();
         this.showLobby();
       },
+      toggleOrientation: this.toggleOrientation,
     });
   }
 

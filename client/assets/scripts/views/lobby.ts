@@ -10,7 +10,7 @@ import {
   type RoomConfig,
 } from '../net/session';
 import type { Card, GameType } from '../shared/protocol';
-import { getViewport } from '../widgets/layout';
+import { getOrientationPreference, getViewport } from '../widgets/layout';
 import { AVATARS, avatar, card, drawParlourBackdrop } from '../widgets/pieces';
 import { sfx } from '../widgets/sound';
 import {
@@ -205,6 +205,7 @@ interface LobbyActions {
   redraw(): void;
   create(): void;
   join(): void;
+  toggleOrientation(): void;
 }
 
 function drawBrandEmblem(parent: Node, x: number, y: number, r: number) {
@@ -264,9 +265,10 @@ function drawHeader(root: Node, form: LobbyForm, actions: LobbyActions, wide: bo
   }
 
   // Right profile pill
-  const pillW = wide ? 246 : 244;
+  const mobile = vp.isMobile;
+  const pillW = wide ? 246 : mobile ? 204 : 244;
   const pillH = wide ? 52 : 60;
-  const pillX = wide ? 393 : 146;
+  const pillX = wide ? (mobile ? 279 : 393) : mobile ? 46 : 146;
   const profileHit = node(header, pillX, 0, pillW, pillH, 'btn:profile');
   const pillFace = panel(profileHit, 0, 0, pillW, pillH, {
     fill: THEME.panel,
@@ -300,6 +302,27 @@ function drawHeader(root: Node, form: LobbyForm, actions: LobbyActions, wide: bo
     form.profileOpen = true;
     actions.redraw();
   }, { face: pillFace });
+
+  if (mobile) {
+    const rotW = wide ? 106 : 110;
+    const rotX = wide ? 465 : 213;
+    const rotHit = node(header, rotX, 0, rotW, pillH, 'btn:lobbyOrientation');
+    const rotFace = panel(rotHit, 0, 0, rotW, pillH, {
+      fill: THEME.panel,
+      alpha: 242,
+      radius: pillH / 2,
+      border: THEME.goldDim,
+      borderAlpha: 205,
+      shadow: false,
+      highlight: true,
+    });
+    drawIcon(rotFace, 'rotate', -rotW / 2 + (wide ? 24 : 26), 0, wide ? 19 : 21, THEME.gold);
+    label(rotFace, getOrientationPreference() === 'landscape' ? '切竖屏' : '切横屏', wide ? 13 : 14, 0, wide ? 18 : 20, THEME.text, {
+      bold: true,
+      maxWidth: rotW - 42,
+    });
+    onTap(rotHit, () => actions.toggleOrientation(), { face: rotFace });
+  }
 
   // Quick sound toggle styled identically to the profile pill (flat glass + thin gold rim, equal height).
   const soundSize = pillH;
@@ -988,7 +1011,7 @@ export function renderLobby(root: Node, form: LobbyForm, actions: LobbyActions) 
   const vp = getViewport();
   section(root, 'backdrop', null, drawParlourBackdrop);
   // Keep text inputs in separate sections so toggling options or avatars never drops focus.
-  section(root, 'header', [form.nickname, form.avatar, sfx.enabled], (layer) =>
+  section(root, 'header', [form.nickname, form.avatar, sfx.enabled, vp.isMobile, getOrientationPreference()], (layer) =>
     drawHeader(layer, form, actions, vp.landscape),
   );
   section(root, 'games', form.game, (layer) => drawGames(layer, form, actions, vp.landscape));

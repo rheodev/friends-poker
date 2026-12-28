@@ -1,7 +1,7 @@
 import { Graphics, isValid, Label, Node, Tween, tween, UITransform, Vec3 } from 'cc';
 import type { EventTouch } from 'cc';
 import { MAX_SEATS, zjhLevels, type Card, type ErrorCode, type PublicPlayer, type SettleMessage } from '../shared/protocol';
-import { getViewport } from '../widgets/layout';
+import { getOrientationPreference, getViewport } from '../widgets/layout';
 import { quality } from '../widgets/quality';
 import qrcode from 'qrcode-generator';
 import { avatar, card, chip, chipColor, chipStack, drawExpression, drawGift, drawPokerTable, EXPRESSIONS, fly,
@@ -120,6 +120,7 @@ export interface TableActions {
   send(type: string, payload?: object): void;
   invite(): void;
   leave(): void;
+  toggleOrientation(): void;
 }
 
 interface Duel {
@@ -1743,22 +1744,29 @@ export class TableView {
       : me.ready
         ? '已准备，等待房主开始'
         : '点击下方按钮准备开局';
+    const dockW = this.dockWidth(wide);
+    const pad = 24;
+    const gap = 20;
+    const btnW = wide ? Math.min(310, Math.round(dockW * 0.4)) : 460;
+    const btnX = wide ? dockW / 2 - pad - btnW / 2 : 0;
+    const statusLeft = -dockW / 2 + pad;
+    const statusRight = btnX - btnW / 2 - gap;
     return {
       status: {
         text,
         fill: canStart || me.ready ? THEME.gold : THEME.muted,
-        x: wide ? -180 : 0,
+        x: wide ? Math.round((statusLeft + statusRight) / 2) : 0,
         y: wide ? 0 : 52,
         size: wide ? 19 : 20,
-        maxWidth: wide ? 360 : 620,
+        maxWidth: wide ? Math.max(120, Math.round(statusRight - statusLeft)) : 620,
       },
       buttons: [{
         name: host ? 'start' : 'ready',
         text: host ? '开始牌局' : me.ready ? '取消准备' : '准备就绪',
         hotkey: 'Space',
-        x: wide ? 210 : 0,
+        x: btnX,
         y: wide ? 0 : -14,
-        width: wide ? 310 : 460,
+        width: btnW,
         height: wide ? 60 : 88,
         radius: wide ? 16 : 20,
         size: wide ? 25 : 34,
@@ -1941,7 +1949,7 @@ export class TableView {
         return [this.history, this.players().map((p) => [p.nickname, p.score])];
       case 'settings':
         return [tableTheme.id, sfx.enabled, sfx.music, sfx.vibration, animations, this.showRules, this.leaveConfirm,
-          isHost, phase === 'WAITING'];
+          isHost, phase === 'WAITING', getViewport().isMobile, getOrientationPreference()];
       case 'raise':
         return [level, me?.looked, this.topBetConfirmUntil];
       default:
@@ -2157,13 +2165,15 @@ export class TableView {
     // Settings + Rules modal (with mid-game Leave Room confirmation)
     if (this.menu === 'settings') {
       backdrop(layer, 145, () => this.setMenu(''));
+      const mobile = getViewport().isMobile;
+      const orientRows = mobile ? 1 : 0;
       const modalW = 560;
       const btnH = wide ? 46 : 66;
       const rowGap = wide ? 56 : 80;
       const boxH = wide ? 172 : 212;
       const rulesHeight = this.showRules ? boxH + rowGap - btnH : 0;
-      const modalH = (wide ? 420 : 580) + rulesHeight;
-      const modal = panel(layer, 0, wide ? 12 : 80, modalW, modalH, {
+      const modalH = (wide ? 420 : 580) + orientRows * rowGap + rulesHeight;
+      const modal = panel(layer, 0, wide ? (mobile ? 0 : 12) : 60, modalW, modalH, {
         fill: THEME.panel,
         alpha: 252,
         radius: 26,
@@ -2217,12 +2227,30 @@ export class TableView {
         });
       });
 
+      if (mobile) {
+        const isLandscape = getOrientationPreference() === 'landscape';
+        button(modal, {
+          name: 'orientation',
+          text: isLandscape ? '屏幕方向：横屏' : '屏幕方向：竖屏',
+          icon: 'rotate',
+          x: 0,
+          y: firstY - 3 * rowGap,
+          width: 472,
+          height: btnH,
+          radius: 15,
+          size: wide ? 21 : 26,
+          fill: isLandscape ? THEME.secondary : THEME.panelSoft,
+          border: isLandscape ? THEME.gold : THEME.border,
+          onClick: () => this.actions.toggleOrientation(),
+        });
+      }
+
       button(modal, {
         name: 'rulesToggle',
         text: this.showRules ? '收起牌型规则' : '查看牌型规则',
         icon: 'book',
         x: 0,
-        y: firstY - 3 * rowGap,
+        y: firstY - (3 + orientRows) * rowGap,
         width: 472,
         height: btnH,
         radius: 15,
@@ -2235,7 +2263,7 @@ export class TableView {
         },
       });
 
-      let nextY = firstY - 4 * rowGap;
+      let nextY = firstY - (4 + orientRows) * rowGap;
       if (this.showRules) {
         const boxY = nextY - (boxH - btnH) / 2;
         const rulesBox = rect(modal, 0, boxY, 472, boxH, THEME.bgDeep, 16, 225, THEME.border, 1.5, 160);

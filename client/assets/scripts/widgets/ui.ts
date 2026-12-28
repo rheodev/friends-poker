@@ -375,7 +375,8 @@ export type IconKind =
   | 'check'
   | 'dice'
   | 'list'
-  | 'edit';
+  | 'edit'
+  | 'rotate';
 
 export function drawIcon(parent: Node, kind: IconKind, x: number, y: number, size: number, stroke = THEME.text) {
   const holder = node(parent, x, y, size, size);
@@ -534,6 +535,25 @@ export function drawIcon(parent: Node, kind: IconKind, x: number, y: number, siz
       g.stroke();
       break;
     }
+    case 'rotate': {
+      const R = r * 0.86;
+      const a = r * 0.34;
+      const ex = R * Math.cos(Math.PI * 0.06);
+      const ey = R * Math.sin(Math.PI * 0.06);
+      g.arc(0, 0, R, Math.PI * 0.86, Math.PI * 0.06, false);
+      g.stroke();
+      g.moveTo(ex - a, ey + a * 0.45);
+      g.lineTo(ex, ey);
+      g.lineTo(ex + a * 0.32, ey + a);
+      g.stroke();
+      g.arc(0, 0, R, -Math.PI * 0.14, -Math.PI * 0.94, false);
+      g.stroke();
+      g.moveTo(-ex + a, -ey - a * 0.45);
+      g.lineTo(-ex, -ey);
+      g.lineTo(-ex - a * 0.32, -ey - a);
+      g.stroke();
+      break;
+    }
   }
   return holder;
 }
@@ -653,9 +673,9 @@ export function button(parent: Node, options: ButtonOptions) {
     label(target, text, 0, 2, size, textFill, { bold: true, maxWidth: width - 20 });
   }
 
-  // Subtle PC desktop keyboard shortcut hint badge (shown only in PC landscape mode)
+  // Subtle PC desktop keyboard shortcut hint badge (shown only on desktop landscape)
   const vp = getViewport();
-  if (hotkey && enabled && vp.landscape) {
+  if (hotkey && enabled && vp.landscape && vp.isFinePointer) {
     const kw = Math.max(20, hotkey.length * 8 + 10);
     const cap = rect(
       target,
