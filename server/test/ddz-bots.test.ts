@@ -131,6 +131,39 @@ describe('ddz table scenarios', () => {
     expect(t.log.sent.slice(sentBefore).some((m) => m.to === 'p0' && m.type === 'hand')).toBe(true);
   });
 
+  it('gives five seconds to follow only when nothing beats the last play', () => {
+    const seen = new Set<boolean>();
+    for (let seed = 1; seed <= 20 && seen.size < 2; seed++) {
+      const t = createDdzTable({ timings: { deal: 1, kittyReveal: 10 }, randomInt: random(seed) });
+      t.start();
+      const bid = t.state();
+      t.table.handle(t.seat(bid.turnSeat).playerId, { type: 'bid', turnSeq: bid.turnSeq, score: 3 });
+      t.clock.advance(10);
+      while (t.state().phase === 'PLAYING' && seen.size < 2) {
+        const s = t.state();
+        const actor = t.seat(s.turnSeat);
+        const following = s.lastPlaySeat >= 0 && s.lastPlaySeat !== s.turnSeat;
+        const hints = following
+          ? findDdzBeatingPlays(t.handOf(actor.playerId), analyzeDdzPlay(s.lastPlay.map(decodeCard)))
+          : [];
+        const noBeat = following && hints.length === 0;
+        expect(s.deadline - t.clock.now()).toBe(noBeat ? 5_000 : 20_000);
+        if (following) seen.add(noBeat);
+        if (noBeat) {
+          t.clock.advance(5_000);
+          expect(t.state().turnSeq).toBe(s.turnSeq + 1);
+          expect(t.seat(actor.seat).cardCount).toBe(actor.cardCount);
+        } else if (following) {
+          // Pass while able to beat, so the lead builds up unbeatable spots.
+          t.table.handle(actor.playerId, { type: 'pass', turnSeq: s.turnSeq });
+        } else {
+          t.clock.advance(20_000);
+        }
+      }
+    }
+    expect(seen.size).toBe(2);
+  });
+
   it('uses one five-second deadline and defaults offline and timed-out players without erasing choices', () => {
     const t = createDdzTable({ ddzDouble: true, timings: { deal: 1, kittyReveal: 10 } });
     t.start();

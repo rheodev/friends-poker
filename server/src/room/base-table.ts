@@ -35,6 +35,8 @@ export interface Timings {
   redeal?: number;
   /** Shared countdown for the Dou Dizhu doubling choices. */
   doubling?: number;
+  /** Turn limit for a climbing-game player who holds nothing that beats the last play. */
+  noBeat?: number;
 }
 
 export const DEFAULT_TIMINGS: Timings = {
@@ -51,6 +53,7 @@ export const DEFAULT_TIMINGS: Timings = {
   kittyReveal: 1_200,
   redeal: 1_200,
   doubling: 5_000,
+  noBeat: 5_000,
 };
 
 export interface Clock {
@@ -540,13 +543,14 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
     return { savedOk, deltas };
   }
 
-  protected startTurn() {
+  protected startTurn(limit = this.turnMs) {
     this.timer?.clear();
-    this.deadline = this.options.clock.now() + this.turnMs;
+    const ms = Math.min(this.turnMs, limit);
+    this.deadline = this.options.clock.now() + ms;
     this.timer = this.options.clock.setTimeout(() => {
       this.onTimeout();
       this.options.io.changed();
-    }, this.turnMs);
+    }, ms);
   }
 
   protected settle(savedOk = true) {

@@ -12,6 +12,7 @@ import {
   decodeCard,
   DEFAULT_RULES,
   encodeCard,
+  findDdzBeatingPlays,
   finishDdzDoubling,
   GameError,
   nextSeat,
@@ -305,7 +306,12 @@ export class DdzTable extends BaseTable<DdzPlayCommand> {
       }, delay);
       return;
     }
-    super.startTurn();
+    const { lastPlay, turnSeat } = hand;
+    const noBeat = lastPlay !== null && lastPlay.seat !== turnSeat && findDdzBeatingPlays(
+      hand.players.find((p) => p.seat === turnSeat)!.cards,
+      lastPlay.pattern,
+    ).length === 0;
+    super.startTurn(noBeat ? this.options.timings.noBeat : undefined);
   }
 
   private afterDeal(): void {

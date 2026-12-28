@@ -112,6 +112,34 @@ describe('pdk table scenarios', () => {
   });
 });
 
+describe('pdk no-beat countdown', () => {
+  it('gives five seconds and passes only when nothing beats the last play', () => {
+    const seen = new Set<boolean>();
+    for (let seed = 1; seed <= 20 && seen.size < 2; seed++) {
+      const t = createPdkTable({ timings: { deal: 1 }, randomInt: random(seed) });
+      t.start();
+      while (t.state().phase === 'PLAYING' && seen.size < 2) {
+        const s = t.state();
+        const actor = t.seat(s.turnSeat);
+        const following = s.lastPlaySeat >= 0 && s.lastPlaySeat !== s.turnSeat;
+        const noBeat = following && findPdkBeatingPlays(
+          t.handOf(actor.playerId),
+          analyzePdkPlay(s.lastPlay.map(decodeCard)),
+          { nextPlayerSingle: t.seat(nextSeat([0, 1, 2], s.turnSeat)).cardCount === 1 },
+        ).length === 0;
+        expect(s.deadline - t.clock.now()).toBe(noBeat ? 5_000 : 20_000);
+        if (following) seen.add(noBeat);
+        t.clock.advance(s.deadline - t.clock.now());
+        if (noBeat) {
+          expect(t.state().turnSeq).toBe(s.turnSeq + 1);
+          expect(t.seat(actor.seat).cardCount).toBe(actor.cardCount);
+        }
+      }
+    }
+    expect(seen.size).toBe(2);
+  });
+});
+
 describe('pdk random bots', () => {
   it(`finishes ${TOTAL_HANDS} hands without leaks, stalls or unbalanced scores`, () => {
     const rng = random(998877);

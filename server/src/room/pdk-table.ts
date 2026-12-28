@@ -7,6 +7,7 @@ import {
   decodeCard,
   encodeCard,
   GameError,
+  pdkOptions,
   shuffleDeck,
   type Card,
   type PdkApplied,
@@ -201,7 +202,8 @@ export class PdkTable extends BaseTable<PdkPlayCommand> {
       }, delay);
       return;
     }
-    super.startTurn();
+    const { mustPlay } = pdkOptions(hand, hand.turnSeat);
+    super.startTurn(mustPlay ? undefined : this.options.timings.noBeat);
   }
 
   private afterDeal(): void {
