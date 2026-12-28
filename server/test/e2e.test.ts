@@ -161,8 +161,9 @@ describe('over the network', () => {
         if (replaced < 0 && state.handNo === 2) {
           // Same player in a second page: the old connection is dropped and cards are resent.
           replaced = state.turnSeat;
+          const seenHands = actor.inbox.filter((m) => m.type === 'hand').length;
           actor.room.send('look', {});
-          await until(() => actor.inbox.some((m) => m.type === 'hand'));
+          await until(() => actor.inbox.filter((m) => m.type === 'hand').length > seenHands);
           const cards = actor.inbox.findLast((m) => m.type === 'hand')!.payload.cards;
           let closeCode = 0;
           actor.room.onLeave((value) => (closeCode = value));

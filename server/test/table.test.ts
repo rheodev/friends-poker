@@ -86,16 +86,27 @@ describe('turns', () => {
     expect(t.state().deadline).toBe(t.clock.now() + t.timings.turn);
   });
 
-  it('shows compare cards to the two duelists only', () => {
+  it('shows compare cards to the two duelists only and marks both as looked', () => {
     const t = createTable();
     t.start();
     fullRound(t);
+    t.table.handle('p1', { type: 'look' });
+    t.log.sent.length = 0;
     t.turn({ type: 'compare', targetSeat: 2 });
     expect(t.log.sent.filter((m) => m.type === 'compareResult').map((m) => m.to)).toEqual([
       'p1',
       'p2',
     ]);
     expect(Object.keys(t.last('compared')).sort()).toEqual(['seat', 'targetSeat', 'winnerSeat']);
+    expect([t.seat(0).looked, t.seat(1).looked, t.seat(2).looked]).toEqual([false, true, true]);
+    const seat2Cards = t.last('compareResult').hands.find((h: any) => h.seat === 2).cards;
+    expect(t.log.sent.filter((m) => m.type === 'hand')).toEqual([
+      { to: 'p2', type: 'hand', payload: { cards: seat2Cards } },
+    ]);
+    t.table.leave('p2');
+    t.log.sent.length = 0;
+    t.table.join(player(2));
+    expect(t.log.sent).toEqual([{ to: 'p2', type: 'hand', payload: { cards: seat2Cards } }]);
   });
 });
 

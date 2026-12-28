@@ -185,6 +185,8 @@ export function applyAction(current: HandState, seat: number, action: Action): A
         throw new GameError('INVALID_TARGET');
       }
       const amount = pay(cost(state, seat, 'compare'));
+      player.looked = true;
+      target.looked = true;
       const winner =
         duel(player.cards, target.cards, state.rule235) === 'challenger' ? player : target;
       (winner === player ? target : player).status = 'lost';

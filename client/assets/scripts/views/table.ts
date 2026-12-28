@@ -1426,7 +1426,13 @@ export class TableView {
 
     const prevParsed = this.drawnHand ? JSON.parse(this.drawnHand) : null;
     const still = reducedMotion();
-    const reveal = !still && this.cards !== null && prevParsed !== null && prevParsed[1] === null;
+    const reveal =
+      !still &&
+      this.cards !== null &&
+      prevParsed !== null &&
+      prevParsed[1] === null &&
+      this.state.phase !== 'COMPARING' &&
+      !this.overlay.children.length;
     this.drawnHand = key;
     this.hand.destroyAllChildren();
     if (!visible) return;
@@ -2570,7 +2576,7 @@ export class TableView {
       }
 
       // Look callout bubble
-      if (player.looked && !prev.looked && player.status === 'active' && player.seat !== mine) {
+      if (state.phase !== 'COMPARING' && player.looked && !prev.looked && player.status === 'active' && player.seat !== mine) {
         this.showActionBubble(player.seat, '已看牌', 'gold');
       }
 

@@ -145,6 +145,19 @@ describe('betting', () => {
     expect([state.level, state.turnSeat]).toEqual([1, 0]);
   });
 
+  it('marks both duelists as looked after comparing while charging pre-compare cost', () => {
+    let state = deal([HIGH, PAIR, KILLER]);
+    state = act(state, { type: 'call' });
+    state = act(state, { type: 'call' });
+    state = act(state, { type: 'call' });
+    const potBefore = state.pot;
+    state = act(state, { type: 'compare', targetSeat: 2 });
+    expect(state.pot - potBefore).toBe(2);
+    expect(state.players.map((p) => p.looked)).toEqual([false, true, true]);
+    expect(code(() => act(state, { type: 'look' }, 1))).toBe('INVALID_ACTION');
+    expect(cost(state, 1, 'call')).toBe(2);
+  });
+
   it('keeps counting rounds after the first actor folds', () => {
     let state = deal([HIGH, PAIR, KILLER]);
     state = act(state, { type: 'fold' });

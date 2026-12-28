@@ -144,6 +144,7 @@ export class Table extends BaseTable<ZjhPlayCommand> {
 
   private apply({ state, events }: Applied) {
     if (!events.length) return;
+    const prev = this.hand;
     const turnChanged = state.turnSeq !== this.turnSeq;
     this.hand = state;
     this.turnSeq = state.turnSeq;
@@ -175,6 +176,11 @@ export class Table extends BaseTable<ZjhPlayCommand> {
           });
         }
         this.options.io.broadcast('compared', result);
+        for (const { seat, cards } of hands) {
+          if (!prev?.players.find((p) => p.seat === seat)?.looked) {
+            this.options.io.send(this.members.get(seat)!.playerId, 'hand', { cards });
+          }
+        }
       }
     }
 
