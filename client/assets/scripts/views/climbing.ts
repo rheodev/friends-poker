@@ -287,12 +287,13 @@ export abstract class ClimbingView extends TableView {
     if (shown && shown.length > 0) return { shown };
     return {
       backs: phase !== 'WAITING' && phase !== 'ENDED' && player.cardCount > 0,
+      count: player.cardCount,
     };
   }
 
   protected override drawSeatCards(
     layer: Node,
-    { shown, backs, open }: SeatCards,
+    { shown, backs, open, count = 0 }: SeatCards,
     side: SeatSide,
     _y: number,
     wide: boolean,
@@ -330,8 +331,6 @@ export abstract class ClimbingView extends TableView {
       return;
     }
     if (!backs) return;
-    const seatPlayer = this.players().find((p) => this.slot(p.seat).side === side);
-    const count: number = seatPlayer?.cardCount ?? 0;
     const cx = side === 'left' ? (wide ? 78 : 80) : wide ? -78 : -80;
     const urgent = count > 0 && count <= 2 && this.state.phase === 'PLAYING';
     const cw = wide ? 40 : 44;

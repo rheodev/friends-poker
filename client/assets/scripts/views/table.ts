@@ -150,6 +150,8 @@ export interface SeatCards {
   shown?: Card[];
   open?: number[];
   backs?: boolean;
+  /** Cards left, printed on the backs in the climbing games. */
+  count?: number;
   looked?: boolean;
   /** Community cards that complete a shown hand. */
   board?: number[];
