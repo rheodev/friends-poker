@@ -25,7 +25,7 @@ export interface HandResult {
   winners: number[];
   /** Net score change per participating seat; always sums to zero. */
   deltas: Record<number, number>;
-  /** Only a showdown reveals cards. */
+  /** Active seats at settlement: all on showdown, the winner otherwise. */
   revealed: Record<number, HandCards>;
 }
 
@@ -129,7 +129,7 @@ function finish(state: HandState, reason: HandResult['reason'], events: HandEven
     reason,
     winners,
     deltas,
-    revealed: reason === 'showdown' ? Object.fromEntries(alive.map((p) => [p.seat, p.cards])) : {},
+    revealed: Object.fromEntries(alive.map((p) => [p.seat, p.cards])),
   };
   events.push({ type: 'end', result: state.result });
 }

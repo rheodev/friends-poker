@@ -82,19 +82,20 @@ function playRoom(room: number) {
         const me = t.state().players.find((p) => p.playerId === m.to)!;
         expect(duelists).toContain(me.seat);
       } else if (m.type === 'settle') {
-        if (m.payload.hands.length) {
-          stats.showdowns++;
-          const dropped = last!.actions.flatMap((a: any) =>
-            a.type === 'fold'
-              ? [a.seat]
-              : a.type === 'compare'
-                ? [a.winnerSeat === a.seat ? a.targetSeat : a.seat]
-                : [],
-          );
-          for (const shown of m.payload.hands) {
-            expect(dropped).not.toContain(shown.seat);
-            expect(shown.cards).toEqual(last!.cards.find((c) => c.seat === shown.seat)!.cards);
-          }
+        expect(m.payload.hands.length).toBeGreaterThanOrEqual(1);
+        if (m.payload.hands.length > 1) stats.showdowns++;
+        const dropped = last!.actions.flatMap((a: any) =>
+          a.type === 'fold'
+            ? [a.seat]
+            : a.type === 'compare'
+              ? [a.winnerSeat === a.seat ? a.targetSeat : a.seat]
+              : [],
+        );
+        const shownSeats = m.payload.hands.map((h: any) => h.seat);
+        for (const winner of m.payload.winners) expect(shownSeats).toContain(winner);
+        for (const shown of m.payload.hands) {
+          expect(dropped).not.toContain(shown.seat);
+          expect(shown.cards).toEqual(last!.cards.find((c) => c.seat === shown.seat)!.cards);
         }
       } else if (m.type !== 'hand') {
         expect(m.to).toBeNull();

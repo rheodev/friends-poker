@@ -201,7 +201,10 @@ describe('over the network', () => {
     for (const { inbox } of seats) {
       for (const m of inbox) {
         if (m.type === 'compared') expect(Object.keys(m.payload)).not.toContain('hands');
-        if (m.type === 'settle') expect(m.payload.hands).toEqual([]);
+        if (m.type === 'settle') {
+          expect(m.payload.hands.map((h: any) => h.seat)).toEqual(m.payload.winners);
+          expect(m.payload.hands[0].cards).toHaveLength(3);
+        }
       }
     }
     expect(app.db.raw.prepare('SELECT count(*) n FROM hand').get()).toEqual({ n: 10 });

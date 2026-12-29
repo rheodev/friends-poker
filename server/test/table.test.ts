@@ -126,6 +126,36 @@ describe('settlement', () => {
     expect([t.state().handNo, t.state().dealerSeat]).toEqual([2, 0]);
   });
 
+  it('reveals all active players on max-round showdown and only the winner otherwise', () => {
+    const foldTable = createTable({ players: 3 });
+    foldTable.start();
+    foldTable.turn({ type: 'fold' });
+    foldTable.turn({ type: 'fold' });
+    expect(foldTable.last('settle').hands).toEqual([
+      { seat: 0, cards: foldTable.log.hands[0].cards.find((c) => c.seat === 0)!.cards },
+    ]);
+
+    const showdownTable = createTable({ players: 3 });
+    showdownTable.start();
+    while (showdownTable.state().phase === 'BETTING') showdownTable.turn({ type: 'call' });
+    expect(showdownTable.state().phase).toBe('SETTLING');
+    expect(showdownTable.last('settle').hands).toEqual(showdownTable.log.hands[0].cards);
+
+    const compareTable = createTable({ players: 3 });
+    compareTable.start();
+    compareTable.turn({ type: 'fold' });
+    fullRound(compareTable);
+    const active = compareTable.state().players.filter((p) => p.status === 'active');
+    const target = active.find((p) => p.seat !== compareTable.state().turnSeat)!.seat;
+    compareTable.turn({ type: 'compare', targetSeat: target });
+    compareTable.clock.advance(compareTable.timings.compare);
+    const settled = compareTable.last('settle');
+    expect(settled.winners).toHaveLength(1);
+    expect(settled.hands).toEqual([
+      { seat: settled.winners[0], cards: compareTable.log.hands[0].cards.find((c) => c.seat === settled.winners[0])!.cards },
+    ]);
+  });
+
   it('keeps scores unchanged when the hand cannot be saved', () => {
     const silenced = vi.spyOn(console, 'error').mockImplementation(() => {});
     const t = createTable({

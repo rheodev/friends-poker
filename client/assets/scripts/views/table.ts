@@ -1420,16 +1420,18 @@ export class TableView {
     const inHand =
       me && me.status !== 'spectating' && this.state.phase !== 'WAITING' && this.state.phase !== 'ENDED';
     const visible = inHand && this.state.phase !== 'DEALING';
-    const canPeek = Boolean(visible && !this.cards && this.state.phase === 'BETTING' && me.status === 'active' && !me.looked);
+    const cards =
+      this.cards ?? (me ? this.settle?.hands.find((h) => h.seat === me.seat)?.cards ?? null : null);
+    const canPeek = Boolean(visible && !cards && this.state.phase === 'BETTING' && me.status === 'active' && !me.looked);
     const { handNo } = this.state;
-    const key = visible ? JSON.stringify([wide, this.cards, me.status, canPeek, this.state.rule235, handNo]) : '';
+    const key = visible ? JSON.stringify([wide, cards, me.status, canPeek, this.state.rule235, handNo]) : '';
     if (key === this.drawnHand) return;
 
     const prevParsed = this.drawnHand ? JSON.parse(this.drawnHand) : null;
     const still = reducedMotion();
     const reveal =
       !still &&
-      this.cards !== null &&
+      cards !== null &&
       prevParsed !== null &&
       prevParsed[1] === null &&
       this.state.phase !== 'COMPARING' &&
@@ -1552,7 +1554,7 @@ export class TableView {
       const cx = (i - 1) * spacing;
       const cy = yOffsets[i];
       const angle = angles[i];
-      const face = this.cards?.[i];
+      const face = cards?.[i];
       const shown = card(fan, cx, cy, cardWidth, reveal ? undefined : face, angle);
       if (reveal && face) {
         const back = shown;
@@ -1589,8 +1591,8 @@ export class TableView {
     }
 
     const badgeY = hy - (wide ? 82 : 114);
-    if (this.cards && this.cards.length === 3) {
-      const rank = handRankInfo(this.cards, this.state.rule235);
+    if (cards && cards.length === 3) {
+      const rank = handRankInfo(cards, this.state.rule235);
       const pillFill =
         rank.tier === 'epic'
           ? '#731d18'

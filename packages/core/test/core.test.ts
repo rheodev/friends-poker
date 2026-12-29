@@ -167,13 +167,13 @@ describe('betting', () => {
     expect([state.turnSeat, state.round]).toEqual([2, 2]);
   });
 
-  it('gives the pot to the last player without revealing cards', () => {
+  it('gives the pot to the last player and reveals only the winner', () => {
     const state = act(deal([HIGH, PAIR]), { type: 'fold' });
     expect(state.result).toEqual({
       reason: 'last',
       winners: [0],
       deltas: { 0: 1, 1: -1 },
-      revealed: {},
+      revealed: { 0: hand(HIGH) },
     });
   });
 
@@ -232,12 +232,13 @@ describe('limits', () => {
       .toBe(128);
   });
 
-  it('shows down after the chosen last round', () => {
+  it('shows down after the chosen last round and reveals all active players', () => {
     let state = limited({ maxRound: 10 });
     for (let i = 0; i < 29; i++) state = act(state, { type: 'call' });
     expect([state.round, state.result]).toEqual([10, null]);
     state = act(state, { type: 'call' });
     expect(state.result?.reason).toBe('showdown');
+    expect(Object.keys(state.result!.revealed)).toEqual(['0', '1', '2']);
   });
 });
 
