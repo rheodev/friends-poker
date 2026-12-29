@@ -67,6 +67,7 @@ export const RoomState = schema(
     ddzDouble: t.boolean(),
     ddzShow: t.boolean(),
     ddzCap: t.uint16(),
+    nnMode: t.string(),
   },
   'RoomState',
 );

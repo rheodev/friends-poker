@@ -25,7 +25,7 @@ const guestBody = z.object({
 });
 const hands = z.literal([5, 10, 20, 30]);
 const roomBody = z.object({
-  game: z.enum(['zjh', 'holdem', 'ddz', 'pdk']).default('zjh'),
+  game: z.enum(['zjh', 'holdem', 'ddz', 'pdk', 'nn']).default('zjh'),
   totalHands: hands.optional(),
   hands: hands.optional(), // Legacy clients
   baseStake: z.literal([1, 2, 5, 10]).default(1),
@@ -40,6 +40,7 @@ const roomBody = z.object({
   ddzDouble: z.boolean().default(DEFAULT_RULES.ddzDouble),
   ddzShow: z.boolean().default(DEFAULT_RULES.ddzShow),
   ddzCap: z.literal([64, 256, 0]).default(DEFAULT_RULES.ddzCap),
+  nnMode: z.enum(['classic', 'crazy']).default(DEFAULT_RULES.nnMode),
   requestId: z.string().min(1).max(64).optional(),
 }).refine(({ totalHands, hands }) =>
   totalHands === undefined ? hands !== undefined : hands === undefined || hands === totalHands,

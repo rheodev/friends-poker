@@ -7,6 +7,7 @@ import type { Db, PlayerRecord } from '../db/index';
 import type { BaseTable, Clock, Timings } from './base-table';
 import { DdzTable } from './ddz-table';
 import { HoldemTable } from './holdem-table';
+import { NnTable } from './nn-table';
 import { PdkTable } from './pdk-table';
 import { RoomState, syncState } from './schema';
 import { Table } from './table';
@@ -64,6 +65,18 @@ const PDK_COMMANDS: Record<string, z.ZodTypeAny> = {
     cards: z.array(z.number().int().min(0).max(51)).min(1).max(16),
   }),
   pass: z.strictObject({ turnSeq }),
+};
+
+const NN_COMMANDS: Record<string, z.ZodTypeAny> = {
+  ...COMMON_COMMANDS,
+  rob: z.strictObject({ score: z.literal([0, 1, 2, 3, 4]) }),
+  bet: z.strictObject({ factor: z.literal([1, 2, 3, 5]) }),
+};
+/** A rejected choice value reports the game's own error instead of INVALID_ACTION. */
+const CHOICE_ERRORS: Record<string, [field: string, code: string]> = {
+  double: ['factor', 'INVALID_DOUBLE'],
+  'nn:rob': ['score', 'INVALID_BID'],
+  'nn:bet': ['factor', 'INVALID_AMOUNT'],
 };
 
 export interface RoomDeps {
@@ -156,7 +169,9 @@ export function createGameRoom(deps: RoomDeps) {
               })
             : game === 'pdk'
               ? new PdkTable(baseOptions)
-              : new Table({
+              : game === 'nn'
+                ? new NnTable({ ...baseOptions, nnMode: rules.nnMode })
+                : new Table({
                   ...baseOptions,
                   rule235: normalized235,
                   maxLevel: rules.maxLevel,
@@ -171,14 +186,17 @@ export function createGameRoom(deps: RoomDeps) {
             ? DDZ_COMMANDS
             : game === 'pdk'
               ? PDK_COMMANDS
-              : ZJH_COMMANDS;
+              : game === 'nn'
+                ? NN_COMMANDS
+                : ZJH_COMMANDS;
       for (const [type, shape] of Object.entries(commands)) {
         this.onMessage(type, (client, payload) => {
           if (this.clientOf(client.auth.id) !== client) return;
           const parsed = shape.safeParse(payload ?? {});
           if (!parsed.success) {
-            const code = type === 'double' && parsed.error.issues.some((issue) => issue.path[0] === 'factor')
-              ? 'INVALID_DOUBLE'
+            const [field, choiceError] = CHOICE_ERRORS[game === 'nn' ? `nn:${type}` : type] ?? [];
+            const code = field && parsed.error.issues.some((issue) => issue.path[0] === field)
+              ? choiceError
               : 'INVALID_ACTION';
             return client.send('error', { code });
           }

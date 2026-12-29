@@ -37,6 +37,9 @@ export interface Timings {
   doubling?: number;
   /** Turn limit for a climbing-game player who holds nothing that beats the last play. */
   noBeat?: number;
+  show?: number;
+  nnDeal?: number;
+  nnBanker?: number;
 }
 
 export const DEFAULT_TIMINGS: Timings = {
@@ -54,6 +57,7 @@ export const DEFAULT_TIMINGS: Timings = {
   redeal: 1_200,
   doubling: 5_000,
   noBeat: 5_000,
+  show: 1_500,
 };
 
 export interface Clock {
@@ -115,6 +119,7 @@ export interface GamePublicFields {
   ddzDouble?: boolean;
   ddzShow?: boolean;
   ddzCap?: number;
+  nnMode?: string;
   robCount?: number;
   turnSeat: number;
   round: number;
@@ -347,11 +352,12 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
       ddzDouble: game.ddzDouble ?? false,
       ddzShow: game.ddzShow ?? false,
       ddzCap: game.ddzCap ?? 0,
+      nnMode: game.nnMode ?? '',
       robCount: game.robCount ?? 0,
       dealerSeat: this.dealerSeat,
       turnSeat: turning ? game.turnSeat : -1,
       turnSeq: this.turnSeq,
-      deadline: turning || this.phase === 'DOUBLING' || this.phase === 'SETTLING' ? this.deadline : 0,
+      deadline: turning || this.hasSharedDeadline() || this.phase === 'SETTLING' ? this.deadline : 0,
       serverTime: this.options.clock.now(),
       round: game.round,
       level: game.level,
@@ -407,6 +413,8 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
   protected minPlayers(): number { return 2; }
   protected maxSeats(): number { return MAX_SEATS; }
   protected isTurnPhase(): boolean { return this.phase === 'BETTING'; }
+  /** Phases where everyone acts at once against `deadline`. */
+  protected hasSharedDeadline(): boolean { return this.phase === 'DOUBLING'; }
 
   protected onSeatCreated(_member: Member): void {}
   protected onDisconnect(_member: Member): void {}

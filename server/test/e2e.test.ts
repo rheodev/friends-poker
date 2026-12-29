@@ -531,6 +531,62 @@ describe('over the network', () => {
     expect(ranking.reduce((sum: number, r: any) => sum + r.score, 0)).toBe(0);
   }, 30_000);
 
+  it('plays 5 nn hands with 4 clients over the network including reconnect', async () => {
+    const created = await api('/api/rooms', { game: 'nn', totalHands: 5, nnMode: 'crazy' }, tokens[0]);
+    const id = created.body.roomId;
+    const seats: Awaited<ReturnType<typeof connect>>[] = [];
+    for (const token of tokens.slice(0, 4)) seats.push(await connect(token, id));
+    const state = () => view(seats[0].room);
+    await until(() => Object.keys(state().players ?? {}).length === 4);
+    expect(state()).toMatchObject({ game: 'nn', nnMode: 'crazy' });
+    for (const s of seats.slice(1)) s.room.send('ready', { value: true });
+    await until(() => [1, 2, 3].every((i) => state().players[i].ready));
+    seats[0].room.send('start', {});
+
+    seats[1].room.send('rob', { score: 9 });
+    seats[1].room.send('bet', { factor: 4 });
+    await until(() => seats[1].inbox.filter((m) => m.type === 'error').length === 2);
+    expect(seats[1].inbox.filter((m) => m.type === 'error').map((m) => m.payload.code)).toEqual([
+      'INVALID_BID',
+      'INVALID_AMOUNT',
+    ]);
+
+    let reconnected = false;
+    while (state().phase !== 'ENDED') {
+      const s = state();
+      expect(JSON.stringify(s)).not.toMatch(/"(cards|suit|rank|hands|runout)"/);
+      if (s.phase === 'BIDDING') {
+        seats.forEach((seat, i) => seat.room.send('rob', { score: i }));
+        await until(() => state().phase !== 'BIDDING');
+      } else if (s.phase === 'BETTING') {
+        expect(s.dealerSeat).toBe(3);
+        seats.slice(0, 3).forEach((seat) => seat.room.send('bet', { factor: 2 }));
+        await until(() => state().phase !== 'BETTING');
+      } else if (s.phase === 'PLAYING') {
+        if (!reconnected && s.handNo === 2) {
+          const held = () => seats[1].inbox.findLast((m) => m.type === 'hand')!.payload.cards;
+          await until(() => held().length === 5);
+          const fresh = await connect(tokens[1], id);
+          await until(() => fresh.inbox.some((m) => m.type === 'hand'));
+          expect(fresh.inbox.findLast((m) => m.type === 'hand')!.payload.cards).toEqual(held());
+          seats[1] = fresh;
+          reconnected = true;
+        }
+        await until(() => state().phase !== 'PLAYING');
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    }
+    expect(reconnected).toBe(true);
+    await until(() => seats[0].inbox.some((m) => m.type === 'finalResult'));
+    const settles = seats[0].inbox.filter((m) => m.type === 'settle');
+    expect(settles).toHaveLength(5);
+    for (const { payload } of settles) {
+      expect(payload.meta).toMatchObject({ banker: 3, robMultiplier: 3 });
+      expect(payload.deltas.reduce((sum: number, d: any) => sum + d.delta, 0)).toBe(0);
+    }
+  }, 30_000);
+
   it('runs holdem all-ins twice over the network', async () => {
     const config = { game: 'holdem', totalHands: 5, bigBlind: 10, buyInBB: 50, runTwice: true };
     const id = (await api('/api/rooms', config, tokens[0])).body.roomId;
