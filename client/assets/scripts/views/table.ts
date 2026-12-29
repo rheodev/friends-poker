@@ -195,6 +195,8 @@ export class TableView {
   private readonly tickers = new Map<string, (now: number) => void>();
   protected potNode: Node | null = null;
   protected drawnHand = '';
+  private peekIndex: number | null = null;
+  private peekLift = 0;
   private shownMenu = '';
   private menuOpening = false;
   private seatMenu: { seat: number; confirm: '' | 'transferHost' | 'kick' } | null = null;
@@ -258,6 +260,7 @@ export class TableView {
 
   /** After (re)joining, show the latest state without replaying animations. */
   resync() {
+    this.peekIndex = null;
     this.offline = false;
     this.pending = null;
     this.state = null;
@@ -314,6 +317,7 @@ export class TableView {
   }
 
   protected onHandChanged(_handNo: number) {
+    this.peekIndex = null;
     this.cards = null;
     this.settle = null;
     this.foldConfirmUntil = 0;
@@ -440,8 +444,7 @@ export class TableView {
     const myTurn = phase === 'BETTING' && turnSeat === me.seat;
     const lower = key.toLowerCase();
     if ((lower === 'l' || lower === 'k') && phase === 'BETTING' && me.status === 'active' && !me.looked) {
-      sfx.unlock();
-      this.submit('look');
+      this.look();
       return true;
     }
     if ((code === 'Space' || lower === 'c') && myTurn) {
@@ -1417,6 +1420,15 @@ export class TableView {
     }
   }
 
+  private look(index = 0, lift = 0) {
+    if (this.blocked || this.cards) return;
+    this.peekIndex = index;
+    this.peekLift = lift;
+    sfx.unlock();
+    if (sfx.vibration && typeof navigator !== 'undefined') navigator.vibrate?.(16);
+    this.submit('look');
+  }
+
   protected renderHand() {
     const wide = this.isWide();
     const hy = this.handY();
@@ -1440,6 +1452,9 @@ export class TableView {
       prevParsed[1] === null &&
       this.state.phase !== 'COMPARING' &&
       !this.overlay.children.length;
+    const peek = reveal && this.state.phase === 'BETTING' && me.status === 'active' && this.peekIndex !== null;
+    const first = peek ? this.peekIndex : 0;
+    const order = first === 2 ? [2, 1, 0] : first === 1 ? [1, 0, 2] : [0, 1, 2];
     this.drawnHand = key;
     this.hand.destroyAllChildren();
     if (!visible) return;
@@ -1455,12 +1470,18 @@ export class TableView {
       const hit = node(this.hand, 0, hy, spacing * 3 + 30, cardWidth * 1.55);
       const fold = node(hit, 0, 0);
       const paper = fold.addComponent(Graphics);
+      let index = 0;
       let edge = 1;
       let amount = 0;
       // Reflect the lower corner across the crease. The underside is always unprinted.
       const peel = (progress: number) => {
         amount = progress;
         paper.clear();
+        if (!still) {
+          const y = yOffsets[index] + progress * cardWidth * 0.14;
+          fan.children[index].setPosition((index - 1) * spacing, y, 0);
+          fold.setPosition((index - 1) * spacing, y, 0);
+        }
         if (progress <= 0) return;
         const x = edge * cardWidth * 0.5;
         const y = -cardWidth * 0.71;
@@ -1510,16 +1531,17 @@ export class TableView {
         const player = this.me();
         if (player?.status !== 'active' || player.looked) return;
         retryAt = Date.now() + 800;
-        this.submit('look');
+        this.look(index, fan.children[index].position.y - yOffsets[index]);
       };
       hit.on(Node.EventType.TOUCH_START, (event: EventTouch) => {
-        if (finger !== undefined) return;
+        if (finger !== undefined || this.blocked) return;
         finger = event.getID();
         start = localTouch(event);
         pressedAt = Date.now();
         sliding = false;
         motion?.stop();
-        const index = Math.max(0, Math.min(2, Math.round(start.x / spacing) + 1));
+        peel(0);
+        index = Math.max(0, Math.min(2, Math.round(start.x / spacing) + 1));
         const cx = (index - 1) * spacing;
         edge = start.x < cx ? -1 : 1;
         fold.setPosition(cx, yOffsets[index], 0);
@@ -1548,7 +1570,7 @@ export class TableView {
         if (event.getID() === finger) finish(false);
       });
       hit.on(Node.EventType.TOUCH_END, (event: EventTouch) => {
-        if (event.getID() === finger) finish(!sliding && Date.now() - pressedAt < 250);
+        if (event.getID() === finger) finish(!sliding);
       });
       // Retain the shared hover cursor and audio unlock without a second look handler.
       onTap(hit, () => {}, { scale: false, silent: true });
@@ -1562,23 +1584,28 @@ export class TableView {
       const shown = card(fan, cx, cy, cardWidth, reveal ? undefined : face, angle);
       if (reveal && face) {
         const back = shown;
+        const turn = order.indexOf(i);
+        if (peek && turn === 0) back.setPosition(cx, cy + this.peekLift, 0);
+        const delay = peek ? [0, 0.095, 0.235][turn] : i * 0.06;
+        const lift = peek ? cardWidth * (turn === 2 ? 0.22 : 0.16) : 10;
         tween(back)
-          .delay(i * 0.06)
-          .to(0.13, { scale: new Vec3(0, 1.06, 1), position: new Vec3(cx, cy + 10, 0) }, { easing: 'quadIn' })
+          .delay(delay)
+          .to(0.13, { scale: new Vec3(0, 1.06, 1), position: new Vec3(cx, cy + lift, 0) }, { easing: 'quadIn' })
           .call(() => {
             if (!fan.isValid) return;
+            if (peek) sfx.play(turn === 2 ? 'flip' : 'deal');
             back.destroy();
-            const front = card(fan, cx, cy + 10, cardWidth, face, angle);
+            const front = card(fan, cx, cy + lift, cardWidth, face, angle);
             front.setScale(0, 1.06, 1);
             tween(front)
-              .to(0.16, { scale: new Vec3(1, 1, 1), position: new Vec3(cx, cy, 0) }, { easing: 'backOut' })
+              .to(peek ? 0.21 : 0.16, { scale: new Vec3(1, 1, 1), position: new Vec3(cx, cy, 0) }, { easing: 'backOut' })
               .start();
           })
           .start();
       }
     });
 
-    if (reveal) sfx.play('flip');
+    if (reveal && !peek) sfx.play('flip');
 
     if (me.status !== 'active') {
       rect(this.hand, 0, hy, spacing * 3 + 22, cardWidth * 1.5, '#000000', 16, 125);
@@ -1616,9 +1643,11 @@ export class TableView {
         height: wide ? 28 : 36,
       });
       if (reveal) {
-        rankBadge.setScale(0.6, 0.6, 1);
-        tween(rankBadge).delay(0.24).to(0.22, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
-        this.celebrateSpecialHand(rankBadge, rank.tier, 0.24);
+        const delay = peek ? 0.58 : 0.24;
+        const scale = peek ? 0 : 0.6;
+        rankBadge.setScale(scale, scale, 1);
+        tween(rankBadge).delay(delay).to(0.22, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+        this.celebrateSpecialHand(rankBadge, rank.tier, delay);
       }
     } else if (canPeek) {
       const hint = badge(this.hand, wide ? '轻点、长按、上滑或按 L 看牌' : '轻点、长按或上滑看牌', 0, badgeY, {
@@ -1844,7 +1873,7 @@ export class TableView {
         fill: THEME.secondary,
         border: canLook ? THEME.gold : THEME.border,
         enabled: canLook,
-        onClick: () => this.submit('look'),
+        onClick: () => this.look(),
       },
       {
         name: 'raise',
