@@ -200,9 +200,12 @@ export class App extends Component {
   }
 
   private placeLayers() {
-    const { safeX, safeY } = getViewport();
-    this.screen.setPosition(safeX, safeY);
-    this.banner.setPosition(safeX, safeY);
+    const { safeX, safeY, rotateLayers } = getViewport();
+    for (const layer of [this.screen, this.banner]) {
+      layer.angle = rotateLayers ? -90 : 0;
+      if (rotateLayers) layer.setPosition(safeY, -safeX);
+      else layer.setPosition(safeX, safeY);
+    }
   }
 
   private clear() {

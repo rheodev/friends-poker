@@ -10,7 +10,7 @@ import {
   type RoomConfig,
 } from '../net/session';
 import type { Card, GameType } from '../shared/protocol';
-import { getOrientationPreference, getViewport } from '../widgets/layout';
+import { getOrientationPreference, getViewport, ORIENTATION_LABELS } from '../widgets/layout';
 import { AVATARS, avatar, card, drawParlourBackdrop } from '../widgets/pieces';
 import { sfx } from '../widgets/sound';
 import {
@@ -318,9 +318,9 @@ function drawHeader(root: Node, form: LobbyForm, actions: LobbyActions, wide: bo
       highlight: true,
     });
     drawIcon(rotFace, 'rotate', -rotW / 2 + (wide ? 24 : 26), 0, wide ? 19 : 21, THEME.gold);
-    label(rotFace, getOrientationPreference() === 'landscape' ? '切竖屏' : '切横屏', wide ? 13 : 14, 0, wide ? 18 : 20, THEME.text, {
+    label(rotFace, ORIENTATION_LABELS[getOrientationPreference()], 12, 0, wide ? 16 : 17, THEME.text, {
       bold: true,
-      maxWidth: rotW - 42,
+      maxWidth: rotW - 40,
     });
     onTap(rotHit, () => actions.toggleOrientation(), { face: rotFace });
   }

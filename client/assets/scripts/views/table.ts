@@ -1,7 +1,7 @@
 import { Graphics, isValid, Label, Node, Tween, tween, UITransform, Vec3 } from 'cc';
 import type { EventTouch } from 'cc';
 import { MAX_SEATS, zjhLevels, type Card, type ErrorCode, type PublicPlayer, type SettleMessage } from '../shared/protocol';
-import { getOrientationPreference, getViewport } from '../widgets/layout';
+import { getOrientationPreference, getViewport, ORIENTATION_LABELS } from '../widgets/layout';
 import { quality } from '../widgets/quality';
 import qrcode from 'qrcode-generator';
 import { avatar, card, chip, chipColor, chipStack, drawExpression, drawGift, drawPokerTable, EXPRESSIONS, fly,
@@ -1481,6 +1481,11 @@ export class TableView {
       };
       let finger: number | null | undefined;
       let start = { x: 0, y: 0 };
+      const hitTransform = hit.getComponent(UITransform)!;
+      const localTouch = (event: EventTouch) => {
+        const { x, y } = event.getUILocation();
+        return hitTransform.convertToNodeSpaceAR(new Vec3(x, y, 0));
+      };
       let pressedAt = 0;
       let sliding = false;
       let retryAt = 0;
@@ -1504,14 +1509,13 @@ export class TableView {
       hit.on(Node.EventType.TOUCH_START, (event: EventTouch) => {
         if (finger !== undefined) return;
         finger = event.getID();
-        start = event.getUILocation();
+        start = localTouch(event);
         pressedAt = Date.now();
         sliding = false;
         motion?.stop();
-        const local = hit.getComponent(UITransform)!.convertToNodeSpaceAR(new Vec3(start.x, start.y, 0));
-        const index = Math.max(0, Math.min(2, Math.round(local.x / spacing) + 1));
+        const index = Math.max(0, Math.min(2, Math.round(start.x / spacing) + 1));
         const cx = (index - 1) * spacing;
-        edge = local.x < cx ? -1 : 1;
+        edge = start.x < cx ? -1 : 1;
         fold.setPosition(cx, yOffsets[index], 0);
         fold.angle = angles[index];
         peel(0.08);
@@ -1524,7 +1528,7 @@ export class TableView {
       });
       hit.on(Node.EventType.TOUCH_MOVE, (event: EventTouch) => {
         if (finger === undefined || event.getID() !== finger) return;
-        const { x, y } = event.getUILocation();
+        const { x, y } = localTouch(event);
         const dy = y - start.y;
         if (Math.abs(x - start.x) > cardWidth * 0.55 || dy < -10) return finish(false);
         if (!sliding && Math.hypot(x - start.x, dy) < 10) return;
@@ -2228,10 +2232,11 @@ export class TableView {
       });
 
       if (mobile) {
-        const isLandscape = getOrientationPreference() === 'landscape';
+        const preference = getOrientationPreference();
+        const isLandscape = preference === 'landscape';
         button(modal, {
           name: 'orientation',
-          text: isLandscape ? '屏幕方向：横屏' : '屏幕方向：竖屏',
+          text: `屏幕方向：${ORIENTATION_LABELS[preference]}`,
           icon: 'rotate',
           x: 0,
           y: firstY - 3 * rowGap,

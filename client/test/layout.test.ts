@@ -98,7 +98,7 @@ describe('mobile landscape viewport adaptation', () => {
     expect(vp.safeY).toBeGreaterThan(0);
   });
 
-  test('toggles mobile between landscape and portrait and remembers preference', async () => {
+  test('cycles through landscape, portrait and auto even when the layout stays portrait', async () => {
     sysMock.isMobile = true;
     setEnv(390, 844, false);
     const layout = await loadLayout();
@@ -116,12 +116,46 @@ describe('mobile landscape viewport adaptation', () => {
     expect(dataset.rotated).toBeUndefined();
     expect(setOrientation).toHaveBeenLastCalledWith(1);
 
+    const auto = layout.toggleOrientationPreference();
+    expect(storage.get('fgf.orientation')).toBe('auto');
+    expect(auto.mode).toBe('portrait');
+    expect(auto.changed).toBe(true);
+    expect(auto.rotated).toBe(false);
+    expect(setOrientation).toHaveBeenLastCalledWith(0);
+
     const back = layout.toggleOrientationPreference();
     expect(storage.get('fgf.orientation')).toBe('landscape');
     expect(back.mode).toBe('landscape');
     expect(back.rotated).toBe(true);
     expect(back.changed).toBe(true);
     expect(setOrientation).toHaveBeenLastCalledWith(2);
+  });
+
+  test('restores auto and follows the browser without extra rotation', async () => {
+    sysMock.isMobile = true;
+    storage.set('fgf.orientation', 'auto');
+    setEnv(390, 844, false);
+    const layout = await loadLayout();
+    expect(layout.syncViewport()).toMatchObject({ mode: 'portrait', rotated: false });
+    setEnv(844, 390, false);
+    expect(layout.syncViewport()).toMatchObject({ mode: 'landscape', rotated: false, changed: true });
+    expect(setOrientation).toHaveBeenCalledWith(0);
+  });
+
+  test('rotates only the game layers for multi-touch Safari requesting a desktop site', async () => {
+    setEnv(390, 844, false);
+    const navigator = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X) Safari/605', maxTouchPoints: 5 };
+    Object.assign(window, { navigator });
+    const layout = await loadLayout();
+    const vp = layout.syncViewport();
+    expect(vp).toMatchObject({ isMobile: true, mode: 'landscape', rotateLayers: true });
+    expect(setOrientation).toHaveBeenCalledWith(0);
+    expect(setDesignResolutionSize).toHaveBeenCalledWith(vp.visibleH, vp.visibleW, 2);
+    setEnv(844, 390, false);
+    Object.assign(window, { navigator });
+    expect(layout.syncViewport()).toMatchObject({ mode: 'landscape', rotateLayers: false });
+    expect(layout.toggleOrientationPreference()).toMatchObject({ mode: 'portrait', rotateLayers: true });
+    expect(layout.toggleOrientationPreference()).toMatchObject({ mode: 'landscape', rotateLayers: false });
   });
 
   test('restores saved portrait preference on mobile reload', async () => {
@@ -140,6 +174,7 @@ describe('mobile landscape viewport adaptation', () => {
   test('keeps desktop auto orientation and aspect-based layout unchanged', async () => {
     sysMock.isMobile = false;
     setEnv(1440, 900, true);
+    Object.assign(window, { navigator: { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 0 } });
     const layout = await loadLayout();
 
     const vp = layout.syncViewport();
