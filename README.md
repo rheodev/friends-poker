@@ -92,6 +92,24 @@ pnpm preview
 
 按 `Ctrl+C` 同时停止两个服务。修改客户端代码后重新运行 `pnpm preview` 即可更新。
 
+### 公网穿透预览（ngrok）
+
+如果已安装并登录 `ngrok`，可通过单端口 `8124`（`preview` 默认端口 `8123 + 1`）同时托管 H5 客户端与游戏服务，并自动执行 `ngrok http 8124 --url https://<域名前缀>.ngrok-free.dev`：
+
+```bash
+pnpm preview:ngrok
+```
+
+默认生成随机域名前缀；如需指定已绑定的 ngrok 域名，可传参或设置环境变量：
+
+```bash
+pnpm preview:ngrok -- https://your-domain.ngrok-free.dev
+# 或
+NGROK_URL=https://your-domain.ngrok-free.dev pnpm preview:ngrok
+```
+
+按 `Ctrl+C` 同时停止游戏服务和 `ngrok`。
+
 ### 安装与启动服务端
 
 ```bash

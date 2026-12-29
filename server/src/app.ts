@@ -1,5 +1,6 @@
 import { matchMaker, Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
+import express from 'express';
 import { openDatabase } from './db/index';
 import { registerRoutes, type Limits } from './http';
 import { createGameRoom } from './room/game-room';
@@ -9,6 +10,7 @@ export interface AppOptions {
   port: number;
   databasePath: string;
   publicOrigin?: string;
+  staticDir?: string;
   timings?: Partial<Timings>;
   limits?: Partial<Limits>;
   maxMessagesPerSecond?: number;
@@ -21,7 +23,10 @@ export async function startServer(options: AppOptions) {
   const server = new Server({
     transport: new WebSocketTransport({ maxPayload: 4096 }),
     greet: false,
-    express: (app) => registerRoutes(app, { db, limits }),
+    express: (app) => {
+      registerRoutes(app, { db, limits });
+      if (options.staticDir) app.use(express.static(options.staticDir));
+    },
   });
   // Colyseus answers every preflight and stamps CORS headers on every response before
   // Express runs, echoing the request origin by default.
