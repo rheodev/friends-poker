@@ -31,7 +31,11 @@ export interface Profile {
   playerId: string;
 }
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 
 export function loadProfile(): Profile | null {
   const saved = sys.localStorage.getItem(PROFILE_KEY);
@@ -61,7 +65,8 @@ async function request(path: string, body?: object, retries = body ? 0 : 2): Pro
 
 async function requestOnce(path: string, body?: object): Promise<any> {
   const headers: Record<string, string> = {};
-  if (token()) headers.Authorization = `Bearer ${token()}`;
+  const sentToken = token();
+  if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
   if (body) headers['Content-Type'] = 'application/json';
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT);
@@ -74,8 +79,8 @@ async function requestOnce(path: string, body?: object): Promise<any> {
     });
     const data = await response.json();
     if (!response.ok) {
-      if (response.status === 401) forgetLogin();
-      throw new ApiError(data.error);
+      if (response.status === 401 && sentToken === token()) forgetLogin();
+      throw new ApiError(data.error, response.status);
     }
     return data;
   } finally {
@@ -84,9 +89,7 @@ async function requestOnce(path: string, body?: object): Promise<any> {
 }
 
 /** The server has no profile update, so a changed name or avatar is a new guest. */
-export async function login(nickname: string, avatar: number): Promise<Profile> {
-  const current = loadProfile();
-  if (current && current.nickname === nickname && current.avatar === avatar) return current;
+async function login(nickname: string, avatar: number): Promise<Profile> {
   const guest = await request('/api/guest', { nickname, avatar });
   const profile = { nickname, avatar, playerId: guest.playerId };
   sys.localStorage.setItem(TOKEN_KEY, guest.token);
@@ -163,7 +166,7 @@ export function saveOptions(config: RoomConfig) {
 /** Kept until a creation is confirmed, so trying again after a lost answer finds the same room. */
 let unconfirmed: { config: string; requestId: string } | null = null;
 
-export async function createRoom(options: RoomConfig) {
+async function createRoom(options: RoomConfig) {
   const { game, totalHands, baseStake, turnSeconds, rule235 } = options;
   const body = {
     game,
@@ -188,10 +191,29 @@ export async function createRoom(options: RoomConfig) {
   return room;
 }
 
-export const findRoom = async (code: string): Promise<{ roomId: string; game: GameType }> => {
+const findRoom = async (code: string): Promise<{ roomId: string; game: GameType }> => {
   const res = await request(`/api/rooms/${encodeURIComponent(code)}`);
   return { roomId: res.roomId, game: isGameType(res.game) ? res.game : 'zjh' };
 };
+
+export async function enterRoom(nickname: string, avatar: number, room: RoomConfig | string) {
+  const enter = async (profile: Profile) => typeof room === 'string'
+    ? { profile, code: room, ...await findRoom(room) }
+    : { profile, game: room.game, ...await createRoom(room) };
+
+  const cached = loadProfile();
+  if (cached && cached.nickname === nickname && cached.avatar === avatar) {
+    try {
+      return await enter(cached);
+    } catch (error) {
+      // requirePlayer rejects before creating a room. Only refresh a rejected cached guest.
+      if (!(error instanceof ApiError) || error.status !== 401 || error.message !== 'UNAUTHORIZED' || token()) {
+        throw error;
+      }
+    }
+  }
+  return enter(await login(nickname, avatar));
+}
 
 export const roomInUrl = () => new URLSearchParams(location.search).get('room') ?? '';
 

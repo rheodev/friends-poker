@@ -2,11 +2,9 @@ import { _decorator, Camera, Component, Node, screen, tween, Vec3 } from 'cc';
 import { Link } from '../net/link';
 import {
   ApiError,
-  createRoom,
-  findRoom,
+  enterRoom,
   forgetLogin,
   loadProfile,
-  login,
   setRoomInUrl,
   type Profile,
 } from '../net/session';
@@ -328,8 +326,7 @@ export class App extends Component {
     const nickname = this.form.nickname.trim();
     if (!nickname) return this.showLobby('请输入昵称');
     const submitted = { ...this.form };
-    let { code } = submitted;
-    if (!create && !/^\d{6}$/.test(code)) return this.showLobby('请输入 6 位房号');
+    if (!create && !/^\d{6}$/.test(submitted.code)) return this.showLobby('请输入 6 位房号');
     if (this.form.keypadOpen) {
       this.form.keypadOpen = false;
       this.drawLobby();
@@ -337,15 +334,9 @@ export class App extends Component {
     this.busy = create ? '正在创建房间…' : '正在加入房间…';
     this.showBannerStatus(this.busy, -598, -314);
     try {
-      const profile = await login(nickname, submitted.avatar);
-      let roomId: string;
-      let game: GameType;
-      if (create) {
-        game = submitted.game;
-        ({ code, roomId } = await createRoom(submitted));
-      } else {
-        ({ roomId, game } = await findRoom(code));
-      }
+      const { profile, roomId, code, game } = await enterRoom(
+        nickname, submitted.avatar, create ? submitted : submitted.code,
+      );
       this.busy = '';
       this.form.code = code;
       this.showTable(roomId, code, game, profile);
@@ -353,7 +344,6 @@ export class App extends Component {
       this.busy = '';
       const reason = error instanceof ApiError ? error.message : '';
       if (reason === 'ROOM_NOT_FOUND') setRoomInUrl('');
-      if (reason === 'UNAUTHORIZED') forgetLogin();
       this.showLobby(MESSAGES[reason] ?? '连接失败，请重试');
     }
   }
