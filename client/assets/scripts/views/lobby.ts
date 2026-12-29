@@ -1,4 +1,4 @@
-import { Graphics, Node, tween, Vec3 } from 'cc';
+import { BlockInputEvents, Graphics, Node, tween, Vec3 } from 'cc';
 import {
   CHOICES,
   loadGame,
@@ -25,7 +25,6 @@ import {
   node,
   onTap,
   panel,
-  rect,
   reducedMotion,
   ring,
   section,
@@ -38,6 +37,7 @@ export interface LobbyForm extends RoomConfig {
   avatar: number;
   code: string;
   profileOpen?: boolean;
+  keypadOpen?: boolean;
 }
 
 const NAME_PREFIXES = [
@@ -186,11 +186,12 @@ function extractRoomCode(raw: string): string {
 
 export function initialForm(): LobbyForm {
   const profile = loadProfile();
+  const code = roomInUrl();
   return {
     ...loadOptions(loadGame()),
     nickname: profile?.nickname ?? randomNickname(),
     avatar: profile?.avatar ?? Math.floor(Math.random() * AVATARS.length),
-    code: roomInUrl(),
+    code: /^\d{6}$/.test(code) ? code : '',
     profileOpen: false,
   };
 }
@@ -762,6 +763,60 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
   });
 }
 
+// Cocos can rotate the game without rotating the phone's system keyboard.
+function drawRoomKeypad(root: Node, form: LobbyForm, actions: LobbyActions) {
+  const close = () => {
+    form.keypadOpen = false;
+    actions.redraw();
+  };
+  backdrop(root, 175, close);
+  const modal = panel(root, 0, 0, 640, 550, { fill: THEME.panel, border: THEME.border, radius: 24 });
+  modal.addComponent(BlockInputEvents);
+  const hint = label(modal, '输入 6 位房号', 0, 236, 23, THEME.muted);
+  const display = label(modal, '', 0, 179, 42, THEME.goldBright, { bold: true });
+  let revision = 0;
+  const update = (value: string) => {
+    revision++;
+    form.code = value.slice(0, 6);
+    display.string = form.code.padEnd(6, '_').split('').join('  ');
+    hint.string = '输入 6 位房号';
+  };
+  update(form.code);
+  const paste = async () => {
+    const request = ++revision;
+    try {
+      const code = extractRoomCode(await navigator.clipboard.readText());
+      if (!modal.isValid || !form.keypadOpen || request !== revision) return;
+      if (code.length === 6) update(code);
+      else hint.string = '未找到 6 位房号';
+    } catch {
+      if (modal.isValid && form.keypadOpen && request === revision) hint.string = '无法粘贴，请手动输入房号';
+    }
+  };
+  const join = actions.join;
+  const keys: (number | [string, () => void])[] = [
+    1, 2, 3, ['关闭', close],
+    4, 5, 6, ['粘贴', paste],
+    7, 8, 9, ['清空', () => update('')],
+    ['删除', () => update(form.code.slice(0, -1))], 0, ['加入', join],
+  ];
+  keys.forEach((key, i) => {
+    const digit = typeof key === 'number';
+    const [text, onClick] = digit ? [String(key), () => update(form.code + key)] as const : key;
+    button(modal, {
+      name: `code-${text}`,
+      text,
+      x: onClick === join ? 150 : (i % 4 - 1.5) * 150,
+      y: 95 - Math.floor(i / 4) * 100,
+      width: onClick === join ? 288 : 138,
+      height: 88,
+      size: digit ? 34 : 26,
+      fill: onClick === join ? THEME.primary : THEME.secondary,
+      onClick,
+    });
+  });
+}
+
 function drawJoin(root: Node, form: LobbyForm, actions: LobbyActions, wide: boolean) {
   const box = createBox(form.game, wide);
   const createBottom = box.top - box.height;
@@ -772,22 +827,25 @@ function drawJoin(root: Node, form: LobbyForm, actions: LobbyActions, wide: bool
       radius: 24,
       border: THEME.border,
     });
-    const code = input(joinCard, {
-      name: 'code',
-      value: form.code,
-      placeholder: '输入或粘贴 6 位房号',
-      x: -60,
-      y: 0,
-      width: 248,
-      height: 56,
-      fontSize: 22,
-      maxLength: 64,
-    });
-    code.node.on('text-changed', () => {
-      const cleaned = extractRoomCode(code.string);
-      form.code = cleaned;
-      if (code.string !== cleaned) code.string = cleaned;
-    });
+    const field = { name: 'code', x: -60, y: 0, width: 248, height: 56 };
+    const placeholder = '输入或粘贴 6 位房号';
+    const openKeypad = () => {
+      form.keypadOpen = true;
+      actions.redraw();
+    };
+    const mobile = getViewport().isMobile;
+    if (mobile) {
+      button(joinCard, {
+        ...field, text: form.code || placeholder, size: 22, fill: THEME.bgDeep, onClick: openKeypad,
+      });
+    } else {
+      const code = input(joinCard, { ...field, value: form.code, placeholder, fontSize: 22, maxLength: 64 });
+      code.node.on('text-changed', () => {
+        const cleaned = extractRoomCode(code.string);
+        form.code = cleaned;
+        if (code.string !== cleaned) code.string = cleaned;
+      });
+    }
     button(joinCard, {
       name: 'join',
       text: '加入',
@@ -799,7 +857,7 @@ function drawJoin(root: Node, form: LobbyForm, actions: LobbyActions, wide: bool
       size: 23,
       fill: THEME.secondary,
       border: THEME.border,
-      onClick: actions.join,
+      onClick: mobile && form.code.length !== 6 ? openKeypad : actions.join,
     });
     return;
   }
@@ -1021,8 +1079,15 @@ export function renderLobby(root: Node, form: LobbyForm, actions: LobbyActions) 
     [form.game, ...Object.keys(CHOICES).map((key) => form[key as keyof typeof CHOICES])],
     (layer) => renderCreate(layer, form, actions, vp.landscape),
   );
-  // Keyed by row count only: redrawing would drop a half-typed room number.
-  section(root, 'join', createBox(form.game, vp.landscape).height, (layer) => drawJoin(layer, form, actions, vp.landscape));
+  // Only the keypad needs the value in the render key; rebuilding an EditBox drops focus.
+  const keypad = vp.isMobile && vp.landscape;
+  if (!keypad) form.keypadOpen = false;
+  section(root, 'join', [createBox(form.game, vp.landscape).height, keypad && form.code], (layer) =>
+    drawJoin(layer, form, actions, vp.landscape),
+  );
+  section(root, 'room-keypad', Boolean(form.keypadOpen), (layer) => {
+    if (form.keypadOpen) drawRoomKeypad(layer, form, actions);
+  });
   section(root, 'profile-modal', Boolean(form.profileOpen), (layer) =>
     drawProfileModal(layer, form, actions, vp.landscape),
   );

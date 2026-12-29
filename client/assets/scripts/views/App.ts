@@ -121,6 +121,17 @@ export class App extends Component {
     }
 
     if (this.mode === 'lobby') {
+      if (this.form.keypadOpen) {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          void this.enter(false);
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          this.form.keypadOpen = false;
+          this.drawLobby();
+        }
+        return;
+      }
       if (event.key === 'Escape' && closeLobbyProfile(this.form)) {
         event.preventDefault();
         this.drawLobby();
@@ -285,12 +296,16 @@ export class App extends Component {
     this.form.profileOpen = false;
     const nickname = this.form.nickname.trim();
     if (!nickname) return this.showLobby('请输入昵称');
-    if (!create && !/^\d{6}$/.test(this.form.code)) return this.showLobby('请输入 6 位房号');
+    let { code } = this.form;
+    if (!create && !/^\d{6}$/.test(code)) return this.showLobby('请输入 6 位房号');
+    if (this.form.keypadOpen) {
+      this.form.keypadOpen = false;
+      this.drawLobby();
+    }
     this.busy = create ? '正在创建房间…' : '正在加入房间…';
     this.showBannerStatus(this.busy, -598, -314);
     try {
       const profile = await login(nickname, this.form.avatar);
-      let { code } = this.form;
       let roomId: string;
       let game: GameType;
       if (create) {
