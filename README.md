@@ -72,6 +72,18 @@ friends-poker/
 - pnpm
 - Cocos Creator `3.8.x`（仅构建或预览客户端时需要）
 
+### 一键预览（电脑和手机）
+
+首次运行先执行 `pnpm install`。在项目根目录运行：
+
+```bash
+pnpm preview
+```
+
+命令会先构建 H5 客户端，再启动游戏服务（2567）和预览页面（8123），无需另开终端运行 `pnpm start`。电脑打开 http://localhost:8123，手机连接同一 Wi-Fi 后打开终端打印的局域网地址。请在可信网络中使用。
+
+按 `Ctrl+C` 同时停止两个服务。修改客户端代码后重新运行 `pnpm preview` 即可更新。
+
 ### 安装与启动服务端
 
 ```bash
