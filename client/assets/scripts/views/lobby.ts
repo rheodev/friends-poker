@@ -1,4 +1,4 @@
-import { BlockInputEvents, Graphics, Node, tween, Vec3 } from 'cc';
+import { BlockInputEvents, EditBox, Graphics, isValid, Node, tween, UITransform, Vec3 } from 'cc';
 import {
   CHOICES,
   loadGame,
@@ -33,6 +33,7 @@ import {
 } from '../widgets/ui';
 
 export interface LobbyForm extends RoomConfig {
+  page: 'home' | 'more' | 'settings';
   nickname: string;
   avatar: number;
   code: string;
@@ -114,7 +115,7 @@ const GAME_CARDS: GameCardMeta[] = [
     btnName: 'gameHoldem',
     title: '德州扑克',
     players: '2–6 人',
-    tagline: '无限注边池对决',
+    tagline: '两张底牌，五张公共牌',
     ruleHint: '无限注 · 边池',
     cta: '创建德州扑克房',
     felt: '#0e2d49',
@@ -130,7 +131,7 @@ const GAME_CARDS: GameCardMeta[] = [
     btnName: 'gameDdz',
     title: '斗地主',
     players: '3 人局',
-    tagline: '经典叫分炸弹翻倍',
+    tagline: '叫分或抢地主，炸弹翻倍',
     ruleHint: '叫分翻倍 · 封顶 64 倍',
     cta: '创建斗地主房',
     felt: '#4a1b1d',
@@ -147,7 +148,7 @@ const GAME_CARDS: GameCardMeta[] = [
     btnName: 'gamePdk',
     title: '跑得快',
     players: '3 人局',
-    tagline: '16 张有牌必出',
+    tagline: '每人 16 张，有牌必出',
     ruleHint: '♠3 先出 · 有牌必出',
     cta: '创建跑得快房',
     felt: '#323615',
@@ -180,7 +181,55 @@ const GAME_CARDS: GameCardMeta[] = [
   },
 ];
 
-let lastSelectedGame: GameType | null = null;
+const HOME_GAMES: GameType[] = ['zjh', 'holdem', 'nn'];
+const MORE_GAMES = GAME_CARDS.filter(({ id }) => !HOME_GAMES.includes(id));
+const MORE_CARD = {
+  id: 'more', btnName: 'gameMore', title: '更多玩法',
+  tagline: MORE_GAMES.map((game) => game.title).join(' · '),
+  felt: '#533519', glow: '#cf8a35', band: '#2e1c0e',
+} as const;
+
+export function backInLobby(form: LobbyForm) {
+  if (form.page === 'home') return false;
+  form.page = form.page === 'settings' && !HOME_GAMES.includes(form.game) ? 'more' : 'home';
+  return true;
+}
+
+// Reacquire the control by name after an option change rebuilds its section.
+export function focusLobby(root: Node, form: LobbyForm, current: string, step: number) {
+  const controls: Node[] = [];
+  // A destroyed section can still contain valid children until the frame ends.
+  const collect = (item: Node) => {
+    if (!isValid(item, true) || !item.activeInHierarchy) return;
+    if (item.name.startsWith('btn:')) controls.push(item);
+    else item.children.forEach(collect);
+  };
+  for (const layer of root.children) {
+    if (form.profileOpen && !layer.name.startsWith('profile-')) continue;
+    if (form.keypadOpen && layer.name !== 'room-keypad') continue;
+    collect(layer);
+  }
+  if (!controls.length) return;
+  const index = controls.findIndex((item) => item.name === current);
+  const next = index < 0 ? Math.min(step, 0) : index + step;
+  const target = controls[(next + controls.length) % controls.length];
+  const { width, height } = target.getComponent(UITransform)!;
+  const outline = node(target, 0, 0, 0, 0, 'keyboard-focus');
+  const g = outline.addComponent(Graphics);
+  g.strokeColor = color(THEME.goldBright);
+  g.lineWidth = 4;
+  g.roundRect(-width / 2 - 2, -height / 2 - 2, width + 4, height + 4, 16);
+  g.stroke();
+  return {
+    name: target.name,
+    outline,
+    activate() {
+      const field = target.getComponent(EditBox);
+      if (field) field.focus();
+      else target.emit('keyboard-activate');
+    },
+  };
+}
 
 function getGameMeta(id: GameType): GameCardMeta {
   return GAME_CARDS.find((g) => g.id === id) ?? GAME_CARDS[0];
@@ -208,6 +257,7 @@ export function initialForm(): LobbyForm {
   const code = roomInUrl();
   return {
     ...loadOptions(loadGame()),
+    page: 'home',
     nickname: profile?.nickname ?? randomNickname(),
     avatar: profile?.avatar ?? Math.floor(Math.random() * AVATARS.length),
     code: /^\d{6}$/.test(code) ? code : '',
@@ -258,7 +308,18 @@ function drawHeader(root: Node, form: LobbyForm, actions: LobbyActions, wide: bo
   const header = node(root, 0, y, wide ? 1160 : 676, wide ? 62 : 76, 'lobby-header');
 
   // Left brand mark & title
-  if (wide) {
+  if (form.page !== 'home') {
+    button(header, {
+      name: 'lobbyBack', text: '‹ 返回', x: wide ? -520 : -282, y: 0,
+      width: 116, height: wide ? 52 : 60, size: wide ? 21 : 24, fill: THEME.panelSoft,
+      onClick: () => {
+        backInLobby(form);
+        actions.redraw();
+      },
+    });
+    label(header, form.page === 'more' ? '更多玩法' : '开房设置', wide ? -432 : -204, 0,
+      wide ? 32 : 30, THEME.goldBright, { bold: true, align: 'left', maxWidth: 140 });
+  } else if (wide) {
     drawBrandEmblem(header, -562, 0, 18);
     label(header, '好友牌局', -530, 0, 32, THEME.goldBright, {
       bold: true,
@@ -271,7 +332,7 @@ function drawHeader(root: Node, form: LobbyForm, actions: LobbyActions, wide: bo
     div.moveTo(0, -12);
     div.lineTo(0, 12);
     div.stroke();
-    label(header, '私人牌室 · 五大玩法', -366, -1, 18, THEME.muted, {
+    label(header, '选择玩法开房', -366, -1, 18, THEME.muted, {
       align: 'left',
       maxWidth: 260,
     });
@@ -388,12 +449,11 @@ function drawHeader(root: Node, form: LobbyForm, actions: LobbyActions, wide: bo
 
 function drawGameCard(
   parent: Node,
-  meta: GameCardMeta,
+  meta: GameCardMeta | typeof MORE_CARD,
   x: number,
   y: number,
   w: number,
   h: number,
-  selected: boolean,
   wide: boolean,
   onSelect: () => void,
 ) {
@@ -403,40 +463,28 @@ function drawGameCard(
   const g = face.addComponent(Graphics);
 
   // Drop shadow
-  g.fillColor = color('#000000', selected ? 120 : 88);
-  g.roundRect(-w / 2, -h / 2 - (selected ? 8 : 5), w, h, radius);
+  g.fillColor = color('#000000', 88);
+  g.roundRect(-w / 2, -h / 2 - 5, w, h, radius);
   g.fill();
-
-  // Optional outer warm glow when selected
-  if (selected) {
-    g.strokeColor = color(THEME.goldBright, 70);
-    g.lineWidth = 7;
-    g.roundRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2, radius + 1);
-    g.stroke();
-  }
 
   // Main felt surface
   g.fillColor = color(meta.felt, 250);
   g.roundRect(-w / 2, -h / 2, w, h, radius);
   g.fill();
 
-  // Soft multi-step elliptical table light above the card fan (no hard edge).
-  const glowY = h * 0.15;
-  const glowLayers: [number, number, number][] = [
-    [0.44, 0.31, selected ? 28 : 18],
-    [0.34, 0.24, selected ? 40 : 26],
-    [0.24, 0.17, selected ? 48 : 30],
-  ];
-  for (const [fx, fy, a] of glowLayers) {
-    g.fillColor = color(meta.glow, a);
-    g.ellipse(0, glowY, w * fx, h * fy);
+  const bandH = wide ? 104 : 122;
+  const bandY = -h / 2;
+  const fanY = bandH / 2 - 12;
+  // Feather the light into the felt before it reaches the frame.
+  g.fillColor = color(meta.glow, 10);
+  for (let i = 0; i < 14; i++) {
+    const radius = 0.49 - i * 0.023;
+    g.ellipse(0, fanY, w * radius, (h - bandH) * radius);
     g.fill();
   }
 
   // Bottom dark info band
-  const bandH = wide ? 86 : 78;
-  const bandY = -h / 2;
-  g.fillColor = color(meta.band, 226);
+  g.fillColor = color(meta.band);
   g.roundRect(-w / 2 + 2, bandY + 2, w - 4, bandH, radius - 2);
   g.fill();
   g.rect(-w / 2 + 2, bandY + bandH * 0.5, w - 4, bandH * 0.52);
@@ -445,148 +493,89 @@ function drawGameCard(
   // Hairline inner parlour border
   const inset = 9;
   g.lineWidth = 1.2;
-  g.strokeColor = color(selected ? THEME.gold : '#ffffff', selected ? 120 : 30);
+  g.strokeColor = color('#ffffff', 30);
   g.roundRect(-w / 2 + inset, -h / 2 + inset, w - inset * 2, h - inset * 2, radius - 7);
   g.stroke();
 
-  // Subtle brass corner dots inside the upper felt frame (keeps the bottom text band spotless).
-  const dotX = w / 2 - 20;
-  const topDotY = h / 2 - 20;
-  const midDotY = bandY + bandH + 10;
-  g.fillColor = color(selected ? THEME.goldBright : THEME.goldDim, selected ? 190 : 80);
-  for (const sx of [-1, 1]) {
-    g.circle(sx * dotX, topDotY, selected ? 2.2 : 1.6);
-    g.circle(sx * dotX, midDotY, selected ? 2.0 : 1.5);
-  }
-  g.fill();
-
   // Subtle divider above info band
   g.lineWidth = 1;
-  g.strokeColor = color(selected ? THEME.gold : '#ffffff', selected ? 85 : 22);
+  g.strokeColor = color('#ffffff', 32);
   g.moveTo(-w / 2 + 18, bandY + bandH);
   g.lineTo(w / 2 - 18, bandY + bandH);
   g.stroke();
 
-  // Bottom gold accent bar on the active table card.
-  if (selected) {
-    g.strokeColor = color(THEME.goldBright, 225);
-    g.lineWidth = 3;
-    g.moveTo(-w * 0.24, bandY + 3);
-    g.lineTo(w * 0.24, bandY + 3);
-    g.stroke();
-  }
-
   // Top glossy specular highlight
-  g.strokeColor = color('#ffffff', selected ? 62 : 28);
+  g.strokeColor = color('#ffffff', 40);
   g.lineWidth = 2;
   g.moveTo(-w / 2 + radius, h / 2 - 2);
   g.lineTo(w / 2 - radius, h / 2 - 2);
   g.stroke();
 
   // Outer card rim border
-  g.lineWidth = selected ? 2.8 : 1.6;
-  g.strokeColor = color(selected ? THEME.goldBright : THEME.border, selected ? 255 : 175);
+  g.lineWidth = 1.6;
+  g.strokeColor = color(THEME.gold, 90);
   g.roundRect(-w / 2, -h / 2, w, h, radius);
   g.stroke();
 
-  // Signature vector card fan on a dedicated node so selection animates cleanly.
-  const cardW = wide ? 54 : 48;
-  const fanBaseY = (wide ? 32 : 28) + (selected ? 4 : 0);
-  const fanScale = wide ? 1 : 0.88;
-  const fanNode = node(face, 0, fanBaseY, 160, 100, 'fan');
-  for (const item of meta.cards) {
-    card(
-      fanNode,
-      item.dx * fanScale,
-      item.dy * fanScale,
-      cardW,
-      item.card,
-      item.angle,
-      meta.id === 'ddz' && item.card.rank >= 15 ? { cornerOnly: true } : undefined,
-    );
-  }
-  if (selected && lastSelectedGame !== null && lastSelectedGame !== meta.id && !reducedMotion()) {
-    fanNode.setScale(0.92, 0.92, 1);
-    fanNode.setPosition(0, fanBaseY - 7, 0);
-    tween(fanNode)
-      .to(0.22, { scale: new Vec3(1, 1, 1), position: new Vec3(0, fanBaseY, 0) }, { easing: 'backOut' })
-      .start();
+  const spread = meta.id === 'nn' ? 3.85 : meta.id === 'ddz' ? 3.25 : 2.95;
+  const cardW = Math.min(w / spread, (h - bandH) * 0.39);
+  const fan = node(face, 0, fanY, w, h - bandH, 'fan');
+  if (meta.id === 'more') {
+    for (const i of [-1, 1, 0]) card(fan, i * cardW * 0.7, i ? -8 : 4, cardW, undefined, -i * 18);
+  } else {
+    const scale = cardW / 54;
+    for (const item of meta.cards) {
+      card(fan, item.dx * scale, item.dy * scale, cardW, item.card, item.angle,
+        meta.id === 'ddz' && item.card.rank >= 15 ? { cornerOnly: true } : undefined);
+    }
+    badge(face, meta.players, -w / 2 + (wide ? 70 : 80), h / 2 - (wide ? 36 : 42), {
+      fill: meta.band, alpha: 225, textFill: THEME.text, border: meta.glow,
+      size: wide ? 18 : 22, width: wide ? 98 : 112, height: wide ? 34 : 40,
+    });
   }
 
-  // Top-left player count pill
-  badge(face, meta.players, -w / 2 + (wide ? 54 : 50), h / 2 - (wide ? 26 : 24), {
-    fill: '#000000',
-    alpha: 145,
-    textFill: selected ? THEME.goldBright : THEME.text,
-    border: selected ? THEME.goldDim : meta.glow,
-    size: 14,
-    width: wide ? 78 : 74,
-    height: wide ? 26 : 24,
-  });
-
-  // Top-right selected check medallion
-  if (selected) {
-    const tick = circle(face, w / 2 - 28, h / 2 - 26, wide ? 14 : 13, THEME.gold, 255, THEME.panel, 2);
-    drawIcon(tick, 'check', 0, 0, wide ? 15 : 14, THEME.bgDeep);
-  }
-
-  // Bottom title, tagline, and subtle selection affordance on the right.
-  label(face, meta.title, -w / 2 + 22, bandY + (wide ? 56 : 50), wide ? 28 : 27, selected ? THEME.goldBright : THEME.text, {
+  const titleY = bandY + (wide ? 68 : 80);
+  label(face, meta.title, -w / 2 + 26, titleY, wide ? 32 : 38, THEME.goldBright, {
     bold: true,
     align: 'left',
-    maxWidth: w - 108,
+    maxWidth: w - 80,
   });
-  label(face, meta.tagline, -w / 2 + 22, bandY + (wide ? 24 : 22), wide ? 17 : 18, selected ? '#c9dfd5' : '#9ab9ac', {
+  label(face, meta.tagline, -w / 2 + 26, bandY + (wide ? 30 : 34), wide ? 20 : 24, THEME.text, {
     align: 'left',
-    maxWidth: w - 40,
+    maxWidth: w - 52,
   });
-  if (selected) {
-    badge(face, '已选', w / 2 - 42, bandY + (wide ? 54 : 49), {
-      fill: '#47300d',
-      alpha: 215,
-      textFill: THEME.goldBright,
-      border: THEME.goldDim,
-      size: 13,
-      width: 50,
-      height: 22,
-    });
-  } else {
-    label(face, '›', w / 2 - 26, bandY + (wide ? 42 : 39), 30, THEME.muted, { bold: true, alpha: 160 });
-  }
+  const arrowX = w / 2 - 36;
+  g.strokeColor = color(THEME.gold);
+  g.lineWidth = 3;
+  g.moveTo(arrowX - 5, titleY + 9);
+  g.lineTo(arrowX + 4, titleY);
+  g.lineTo(arrowX - 5, titleY - 9);
+  g.stroke();
 
   onTap(hit, onSelect, { face });
 }
 
 function drawGames(root: Node, form: LobbyForm, actions: LobbyActions, wide: boolean) {
-  const h = wide ? 248 : 214;
-  const [top, bottom] = wide ? [116, -152] : [418, 184];
-  // Three narrow cards above two wide ones, both rows spanning the same width.
-  const slots: [x: number, y: number, w: number][] = wide
-    ? [
-        [-462.5, top, 235],
-        [-220, top, 235],
-        [22.5, top, 235],
-        [-401, bottom, 358],
-        [-39, bottom, 358],
-      ]
-    : [
-        [-231, top, 214],
-        [0, top, 214],
-        [231, top, 214],
-        [-174, bottom, 328],
-        [174, bottom, 328],
-      ];
-
-  GAME_CARDS.forEach((meta, i) => {
-    const [x, y, w] = slots[i];
-    drawGameCard(root, meta, x, y, w, h, meta.id === form.game, wide, () => {
-      if (form.game === meta.id) return;
-      Object.assign(form, loadOptions(meta.id));
-      saveGame(meta.id);
+  const more = form.page === 'more';
+  const entries = more ? MORE_GAMES : [...HOME_GAMES.map(getGameMeta), MORE_CARD];
+  const columns = wide ? entries.length : more ? 1 : 2;
+  const w = wide ? (more ? 408 : 275) : more ? 580 : 328;
+  const h = wide ? (more ? 438 : 366) : more ? 470 : 430;
+  const top = wide ? (more ? -24 : 48) : more ? 224 : 296;
+  entries.forEach((meta, i) => {
+    const x = (i % columns - (columns - 1) / 2) * (w + 20);
+    const y = top - Math.floor(i / columns) * (h + 22);
+    drawGameCard(root, meta, x, y, w, h, wide, () => {
+      if (meta.id === 'more') {
+        form.page = 'more';
+      } else {
+        Object.assign(form, loadOptions(meta.id));
+        saveGame(meta.id);
+        form.page = 'settings';
+      }
       actions.redraw();
     });
   });
-  lastSelectedGame = form.game;
 }
 
 type OptionKey = keyof typeof CHOICES;
@@ -648,76 +637,69 @@ function ruleSummary(form: LobbyForm): string {
   return getGameMeta(form.game).ruleHint;
 }
 
-/** Game-specific rows make the card taller; it grows downward and pushes the join card. */
-function createBox(game: GameType, wide: boolean) {
-  const extra = GAME_ROWS[game].length;
-  const step = wide ? (extra ? 46 : 56) : extra ? 60 : 62;
-  const height = (wide ? 396 : 392) + (wide ? 32 : 58) * extra;
-  const top = wide ? 240 : extra ? 62 : 56;
-  return { extra, step, height, top };
-}
-
 function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: boolean) {
   const meta = getGameMeta(form.game);
-  const { extra, step, height: boxH, top } = createBox(form.game, wide);
-  const boxW = wide ? 416 : 676;
-  const box = panel(root, wide ? 372 : 0, top - boxH / 2, boxW, boxH, {
+  const rows = [...COMMON_ROWS, ...GAME_ROWS[form.game]];
+  if (form.game === 'nn' && form.nnBanker === 'fixed') rows.splice(rows.length - 1, 0, {
+    key: 'nnFirst', title: '首庄', text: (v) => v === 'host' ? '房主坐庄' : '随机坐庄',
+  });
+  const step = wide ? 54 : 104;
+  const boxH = (wide ? 204 : 354) + rows.length * step;
+  const boxW = wide ? 854 : 676;
+  const box = panel(root, 0, -22, boxW, boxH, {
     fill: THEME.panel,
     alpha: 238,
     radius: wide ? 24 : 26,
     border: THEME.border,
   });
 
-  const innerW = wide ? 368 : 612;
-  const topY = boxH / 2 - (wide ? 40 : 44);
+  const innerW = boxW - 64;
+  const topY = boxH / 2 - (wide ? 44 : 76);
   const toggles = GAME_TOGGLES[form.game];
-  const toggleW = toggles.length > 1 ? (wide ? 88 : 136) : wide ? 108 : 136;
-  const toggleGap = wide ? 6 : 10;
+  const toggleW = wide ? 124 : 142;
+  const toggleGap = 12;
   const togglesW = toggles.length * toggleW + Math.max(0, toggles.length - 1) * toggleGap;
 
-  // Top header row: active game name + rule summary and its switches
-  label(box, meta.title, -innerW / 2, topY + (toggles.length ? 11 : 0), wide ? 22 : 26, THEME.goldBright, {
+  const titleY = topY + (wide ? 12 : 20);
+  const titleSize = wide ? 27 : 35;
+  label(box, meta.title, -innerW / 2, titleY, titleSize, THEME.goldBright, {
     bold: true,
     align: 'left',
     maxWidth: wide ? 128 : 180,
   });
 
-  if (toggles.length) {
-    label(box, ruleSummary(form), -innerW / 2, topY - (wide ? 13 : 16), wide ? 13 : 16, THEME.muted, {
-      align: 'left',
-      maxWidth: Math.min(wide ? 236 : 360, innerW - togglesW - 8),
+  badge(box, meta.players, -innerW / 2 + meta.title.length * titleSize + (wide ? 60 : 72), titleY, {
+    fill: meta.felt, border: meta.glow, textFill: THEME.text,
+    width: wide ? 86 : 106, height: wide ? 28 : 36, size: wide ? 16 : 20,
+  });
+  label(box, ruleSummary(form), -innerW / 2, topY - (wide ? 17 : 26), wide ? 18 : 22, THEME.muted, {
+    align: 'left',
+    maxWidth: innerW - togglesW - 12,
+  });
+  toggles.forEach(({ key, text }, i) => {
+    const on = Boolean(form[key]);
+    button(box, {
+      name: key,
+      text: `${text} ${on ? '开' : '关'}`,
+      x: innerW / 2 - togglesW + toggleW / 2 + i * (toggleW + toggleGap),
+      y: topY,
+      width: toggleW,
+      height: wide ? 46 : 70,
+      radius: 12,
+      size: wide ? 19 : 23,
+      fill: on ? THEME.amber : THEME.panelSoft,
+      border: on ? THEME.goldBright : THEME.border,
+      textFill: on ? THEME.bgDeep : THEME.muted,
+      onClick: () => {
+        (form as any)[key] = !on;
+        saveOptions(form);
+        actions.redraw();
+      },
     });
-    toggles.forEach(({ key, text }, i) => {
-      const on = Boolean(form[key]);
-      button(box, {
-        name: key,
-        text: `${text} ${on ? '开' : '关'}`,
-        x: innerW / 2 - togglesW + toggleW / 2 + i * (toggleW + toggleGap),
-        y: topY,
-        width: toggleW,
-        height: wide ? 38 : 46,
-        radius: 12,
-        size: wide ? 17 : 21,
-        fill: on ? THEME.amber : THEME.panelSoft,
-        border: on ? THEME.goldBright : THEME.border,
-        textFill: on ? THEME.bgDeep : THEME.muted,
-        onClick: () => {
-          (form as any)[key] = !on;
-          saveOptions(form);
-          actions.redraw();
-        },
-      });
-    });
-  } else {
-    label(box, ruleSummary(form), innerW / 2, topY, wide ? 15 : 19, THEME.muted, {
-      align: 'right',
-      maxWidth: wide ? 226 : 390,
-    });
-  }
+  });
 
   // Subtle horizontal divider
-  const fixed = form.game === 'nn' && form.nnBanker === 'fixed';
-  const divY = topY - (fixed && !wide ? 28 : 38);
+  const divY = topY - (wide ? 40 : 68);
   const div = node(box, 0, divY).addComponent(Graphics);
   div.strokeColor = color(THEME.border, 125);
   div.lineWidth = 1.5;
@@ -725,20 +707,15 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
   div.lineTo(innerW / 2, 0);
   div.stroke();
 
-  const groupW = wide ? 310 : 512;
-  const gap = wide ? 6 : 10;
-  const btnH = wide ? (extra ? 40 : 44) : 52;
-  const fontSize = wide ? 18 : 23;
-  const labelSize = wide ? 19 : 24;
-  const firstY = divY - (wide ? (extra ? 38 : 40) : 38);
-  const rows = [...COMMON_ROWS, ...GAME_ROWS[form.game]];
-  // Use the summary space for the extra choice without moving the join panel.
-  if (fixed) rows.splice(rows.length - 1, 0, {
-    key: 'nnFirst', title: '首庄', text: (v) => v === 'host' ? '房主坐庄' : '随机坐庄',
-  });
+  const groupW = innerW - 100;
+  const gap = 10;
+  const btnH = wide ? 44 : 80;
+  const fontSize = wide ? 20 : 25;
+  const labelSize = wide ? 21 : 27;
+  const firstY = divY - (wide ? 34 : 68);
 
   rows.forEach(({ key, title, text, name = key }, r) => {
-    const y = firstY - r * (fixed && !wide ? 56 : step) + (fixed ? 6 : 0);
+    const y = firstY - r * step;
     const values: readonly unknown[] = CHOICES[key];
     const btnW = (groupW - gap * (values.length - 1)) / values.length;
     label(box, title, -innerW / 2, y, labelSize, THEME.text, {
@@ -747,7 +724,7 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
     });
     values.forEach((value, i) => {
       const active = form[key] === value;
-      button(box, {
+      const choice = button(box, {
         name: `${name}${value}`,
         text: text(value),
         x: innerW / 2 - groupW + btnW / 2 + i * (btnW + gap),
@@ -758,7 +735,7 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
         size: fontSize,
         fill: active ? THEME.secondary : THEME.panelSoft,
         border: active ? THEME.gold : THEME.border,
-        textFill: active ? THEME.goldBright : THEME.muted,
+        textFill: active ? THEME.goldBright : THEME.text,
         onClick: () => {
           if (active) return;
           (form as any)[key] = value;
@@ -766,19 +743,20 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
           actions.redraw();
         },
       });
+      if (active) drawIcon(choice, 'check', btnW / 2 - 18, 2, wide ? 18 : 21, THEME.goldBright);
     });
   });
 
   // Compact live summary above CTA
   const summary = [
-    `${form.totalHands} 局`, `底分 ${form.baseStake}`, `${form.turnSeconds} 秒`,
+    `${form.totalHands} 局`, `底分 ${form.baseStake}`, `限时 ${form.turnSeconds} 秒`,
     ...(form.game === 'zjh' && form.rule235 ? ['235'] : []),
     ...(form.game === 'holdem' && form.runTwice ? ['发两次'] : []),
     ...(form.game === 'ddz' && form.ddzDouble ? ['加倍'] : []),
     ...(form.game === 'ddz' && form.ddzShow ? ['明牌'] : []),
   ].join(' · ');
   const bottom = -boxH / 2;
-  if (!fixed) label(box, summary, 0, bottom + (wide ? 122 : 112), wide ? 15 : 18, THEME.muted, { maxWidth: innerW });
+  label(box, summary, 0, bottom + (wide ? 91 : 158), wide ? 17 : 22, THEME.muted, { maxWidth: innerW });
 
   // Primary CTA button reflecting active game
   button(box, {
@@ -786,9 +764,9 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
     text: meta.cta,
     hotkey: 'Enter',
     x: 0,
-    y: bottom + (fixed ? 52 : wide ? 70 : 60),
+    y: bottom + (wide ? 46 : 82),
     width: innerW,
-    height: wide || fixed ? 64 : 74,
+    height: wide ? 58 : 94,
     radius: 18,
     size: wide ? 25 : 32,
     fill: THEME.primary,
@@ -852,16 +830,14 @@ function drawRoomKeypad(root: Node, form: LobbyForm, actions: LobbyActions) {
 }
 
 function drawJoin(root: Node, form: LobbyForm, actions: LobbyActions, wide: boolean) {
-  const box = createBox(form.game, wide);
-  const createBottom = box.top - box.height;
   if (wide) {
-    const joinCard = panel(root, 372, createBottom - 16 - 52, 416, 104, {
+    const joinCard = panel(root, 0, -222, 676, 112, {
       fill: THEME.panel,
       alpha: 238,
       radius: 24,
       border: THEME.border,
     });
-    const field = { name: 'code', x: -60, y: 0, width: 248, height: 56 };
+    const field = { name: 'code', x: -108, y: 0, width: 404, height: 64 };
     const placeholder = '输入或粘贴 6 位房号';
     const openKeypad = () => {
       form.keypadOpen = true;
@@ -882,11 +858,11 @@ function drawJoin(root: Node, form: LobbyForm, actions: LobbyActions, wide: bool
     }
     button(joinCard, {
       name: 'join',
-      text: '加入',
-      x: 129,
+      text: '加入房间',
+      x: 216,
       y: 0,
-      width: 110,
-      height: 56,
+      width: 188,
+      height: 64,
       radius: 15,
       size: 23,
       fill: THEME.secondary,
@@ -896,25 +872,20 @@ function drawJoin(root: Node, form: LobbyForm, actions: LobbyActions, wide: bool
     return;
   }
 
-  const joinCard = panel(root, 0, createBottom - (box.extra ? 16 : 24) - 70, 676, 140, {
+  const joinCard = panel(root, 0, -488, 676, 140, {
     fill: THEME.panel,
     alpha: 238,
     radius: 26,
     border: THEME.border,
-  });
-  label(joinCard, '加入已有房间', -302, 42, 23, THEME.text, {
-    bold: true,
-    align: 'left',
-    maxWidth: 260,
   });
   const code = input(joinCard, {
     name: 'code',
     value: form.code,
     placeholder: '输入或粘贴 6 位房号',
     x: -104,
-    y: -22,
+    y: 0,
     width: 396,
-    height: 72,
+    height: 86,
     fontSize: 26,
     maxLength: 64,
   });
@@ -925,11 +896,11 @@ function drawJoin(root: Node, form: LobbyForm, actions: LobbyActions, wide: bool
   });
   button(joinCard, {
     name: 'join',
-    text: '加入',
+    text: '加入房间',
     x: 204,
-    y: -22,
+    y: 0,
     width: 196,
-    height: 72,
+    height: 86,
     radius: 18,
     size: 30,
     fill: THEME.secondary,
@@ -1103,22 +1074,23 @@ export function renderLobby(root: Node, form: LobbyForm, actions: LobbyActions) 
   const vp = getViewport();
   section(root, 'backdrop', null, drawParlourBackdrop);
   // Keep text inputs in separate sections so toggling options or avatars never drops focus.
-  section(root, 'header', [form.nickname, form.avatar, sfx.enabled, vp.isMobile, getOrientationPreference()], (layer) =>
+  section(root, 'header', [form.page, form.nickname, form.avatar, sfx.enabled, vp.isMobile, getOrientationPreference()], (layer) =>
     drawHeader(layer, form, actions, vp.landscape),
   );
-  section(root, 'games', form.game, (layer) => drawGames(layer, form, actions, vp.landscape));
-  section(
-    root,
-    'create',
-    [form.game, ...Object.keys(CHOICES).map((key) => form[key as keyof typeof CHOICES])],
-    (layer) => renderCreate(layer, form, actions, vp.landscape),
-  );
+  const page = section(root, 'lobby-page', form.page, (layer) => {
+    if (form.page !== 'settings') drawGames(layer, form, actions, vp.landscape);
+  });
+  if (form.page === 'settings') {
+    section(page, 'create', [form.game, ...Object.keys(CHOICES).map((key) => form[key as keyof typeof CHOICES])],
+      (layer) => renderCreate(layer, form, actions, vp.landscape));
+  }
   // Only the keypad needs the value in the render key; rebuilding an EditBox drops focus.
-  const keypad = vp.isMobile && vp.landscape;
+  const keypad = form.page === 'home' && vp.isMobile && vp.landscape;
   if (!keypad) form.keypadOpen = false;
-  section(root, 'join', [createBox(form.game, vp.landscape).height, keypad && form.code], (layer) =>
-    drawJoin(layer, form, actions, vp.landscape),
-  );
+  if (form.page === 'home') {
+    section(page, 'join', [keypad, keypad && form.code], (layer) =>
+      drawJoin(layer, form, actions, vp.landscape));
+  }
   section(root, 'room-keypad', Boolean(form.keypadOpen), (layer) => {
     if (form.keypadOpen) drawRoomKeypad(layer, form, actions);
   });

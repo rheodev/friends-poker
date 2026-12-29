@@ -23,7 +23,7 @@ import { color, label, node, panel, setOpacity, THEME } from '../widgets/ui';
 import { DdzView } from './ddz';
 import { renderFinal } from './final';
 import { HoldemView } from './holdem';
-import { closeLobbyProfile, initialForm, renderLobby, type LobbyForm } from './lobby';
+import { backInLobby, closeLobbyProfile, focusLobby, initialForm, renderLobby, type LobbyForm } from './lobby';
 import { NnView } from './nn';
 import { PdkView } from './pdk';
 import { TableView } from './table';
@@ -48,6 +48,11 @@ export class App extends Component {
   private screen!: Node;
   private banner!: Node;
   private form!: LobbyForm;
+  private focused: ReturnType<typeof focusLobby>;
+  private readonly clearFocus = () => {
+    this.focused?.outline.destroy();
+    this.focused = undefined;
+  };
   private table: TableView | null = null;
   private link: Link | null = null;
   private mode: 'lobby' | 'table' | 'final' = 'lobby';
@@ -92,6 +97,14 @@ export class App extends Component {
     const tag = (event.target as HTMLElement | null)?.tagName;
     const editing = tag === 'INPUT' || tag === 'TEXTAREA';
 
+    if (this.mode === 'lobby' && event.key === 'Tab' && !event.altKey && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      if (editing) (event.target as HTMLElement).blur();
+      const name = this.focused?.name ?? '';
+      this.clearFocus();
+      this.focused = focusLobby(this.screen, this.form, name, event.shiftKey ? -1 : 1);
+      return;
+    }
     if (editing) {
       if (event.key === 'Escape' || (event.key === 'Enter' && this.mode === 'table' && !event.isComposing)) {
         event.preventDefault();
@@ -107,7 +120,7 @@ export class App extends Component {
           this.drawLobby();
           return;
         }
-        void this.enter(!/^\d{6}$/.test(this.form.code));
+        if (this.form.page === 'home') void this.enter(false);
       }
       return;
     }
@@ -122,6 +135,12 @@ export class App extends Component {
     }
 
     if (this.mode === 'lobby') {
+      if (this.focused && (event.key === 'Enter' || event.key === ' ')) {
+        event.preventDefault();
+        if (!event.repeat) this.focused.activate();
+        return;
+      }
+      if (event.key === 'Escape') this.clearFocus();
       if (this.form.keypadOpen) {
         if (event.key === 'Enter') {
           event.preventDefault();
@@ -133,7 +152,7 @@ export class App extends Component {
         }
         return;
       }
-      if (event.key === 'Escape' && closeLobbyProfile(this.form)) {
+      if (event.key === 'Escape' && !event.repeat && (closeLobbyProfile(this.form) || backInLobby(this.form))) {
         event.preventDefault();
         this.drawLobby();
         return;
@@ -144,7 +163,9 @@ export class App extends Component {
           this.drawLobby();
           return;
         }
-        void this.enter(!/^\d{6}$/.test(this.form.code));
+        if (event.repeat) return;
+        if (this.form.page === 'settings') void this.enter(true);
+        else if (this.form.page === 'home' && this.form.code) void this.enter(false);
         return;
       }
     }
@@ -163,6 +184,7 @@ export class App extends Component {
     window.visualViewport?.addEventListener('resize', this.onResize);
     window.addEventListener('focusout', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('pointerdown', this.clearFocus, true);
     document.addEventListener('visibilitychange', this.onVisible);
     screen.on('orientation-change', this.onResize);
 
@@ -183,6 +205,7 @@ export class App extends Component {
     window.visualViewport?.removeEventListener('resize', this.onResize);
     window.removeEventListener('focusout', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('pointerdown', this.clearFocus, true);
     document.removeEventListener('visibilitychange', this.onVisible);
     screen.off('orientation-change', this.onResize);
     if (this.resizeTimer) clearTimeout(this.resizeTimer);
@@ -210,6 +233,7 @@ export class App extends Component {
   }
 
   private clear() {
+    this.clearFocus();
     resetCursor();
     this.screen.destroyAllChildren();
     this.screen.removeAllChildren();
@@ -254,6 +278,8 @@ export class App extends Component {
   }
 
   private drawLobby() {
+    const previous = this.focused?.name;
+    this.clearFocus();
     renderLobby(this.screen, this.form, {
       redraw: () => {
         if (!this.busy) this.banner.destroyAllChildren();
@@ -263,6 +289,7 @@ export class App extends Component {
       join: () => void this.enter(false),
       toggleOrientation: this.toggleOrientation,
     });
+    if (previous) this.focused = focusLobby(this.screen, this.form, previous, 0);
   }
 
   private showFinal(ranking: RankEntry[]) {
@@ -300,7 +327,8 @@ export class App extends Component {
     this.form.profileOpen = false;
     const nickname = this.form.nickname.trim();
     if (!nickname) return this.showLobby('请输入昵称');
-    let { code } = this.form;
+    const submitted = { ...this.form };
+    let { code } = submitted;
     if (!create && !/^\d{6}$/.test(code)) return this.showLobby('请输入 6 位房号');
     if (this.form.keypadOpen) {
       this.form.keypadOpen = false;
@@ -309,12 +337,12 @@ export class App extends Component {
     this.busy = create ? '正在创建房间…' : '正在加入房间…';
     this.showBannerStatus(this.busy, -598, -314);
     try {
-      const profile = await login(nickname, this.form.avatar);
+      const profile = await login(nickname, submitted.avatar);
       let roomId: string;
       let game: GameType;
       if (create) {
-        game = this.form.game;
-        ({ code, roomId } = await createRoom(this.form));
+        game = submitted.game;
+        ({ code, roomId } = await createRoom(submitted));
       } else {
         ({ roomId, game } = await findRoom(code));
       }
@@ -332,6 +360,7 @@ export class App extends Component {
 
   private mountTable(game: GameType, profile: Profile) {
     this.clear();
+    this.form.page = 'home';
     this.mode = 'table';
     this.lastRanking = [];
     const TableCtor =

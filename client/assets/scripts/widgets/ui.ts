@@ -354,12 +354,15 @@ export function onTap(
     return true;
   };
   target.on(Node.EventType.TOUCH_CANCEL, release);
-  target.on(Node.EventType.TOUCH_END, (event: EventTouch) => {
-    if (!release(event)) return;
+  const activate = () => {
     resetCursor();
     sfx.unlock();
     if (!silent) sfx.play('tap');
     handler();
+  };
+  target.on('keyboard-activate', activate);
+  target.on(Node.EventType.TOUCH_END, (event: EventTouch) => {
+    if (release(event)) activate();
   });
 }
 
