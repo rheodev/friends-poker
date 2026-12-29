@@ -342,7 +342,7 @@ export class TableView {
         const live = this.state && this.state.phase !== 'SETTLING';
         this.settle = { ...payload, handNo: this.state?.handNo };
         this.recordHand(payload);
-        if (live) this.showWin(payload);
+        if (live && !payload.saveFailed) this.showWin(payload);
         break;
       }
       case 'emoji':
@@ -542,7 +542,7 @@ export class TableView {
     return Math.max(0, this.state.deadline - (now + this.clockOffset));
   }
 
-  private settleText() {
+  protected settleText() {
     const { handNo, totalHands } = this.state;
     if (handNo >= totalHands) return '本局结算 · 即将进入总结算';
     const left = Math.ceil((this.settleEndsAt - Date.now()) / 1000);
@@ -567,7 +567,7 @@ export class TableView {
     const { phase, handNo, turnSeq, hostSeat } = this.state;
     const me = this.me();
     return JSON.stringify([
-      phase, handNo, turnSeq, hostSeat, me?.ready, me?.looked, me?.double, Boolean(me?.open?.length),
+      phase, handNo, turnSeq, hostSeat, me?.ready, me?.looked, me?.acted, me?.bid, me?.double, Boolean(me?.open?.length),
     ]);
   }
 
@@ -742,7 +742,11 @@ export class TableView {
       winnerNames,
       myDelta,
     });
-    if (this.history.length > 20) this.history.pop();
+    if (this.history.length > 30) this.history.pop();
+  }
+
+  protected drawHistoryLog(_modal: Node, _top: number, _wide: boolean): boolean {
+    return false;
   }
 
   protected beforeRender() {}
@@ -1161,7 +1165,7 @@ export class TableView {
     const held = isMe ? {} : this.seatCards(player);
     part('cards', [held, side, y], (layer) => this.drawSeatCards(layer, held, side, y, wide));
 
-    const delta = phase === 'WAITING' ? undefined : this.settle?.deltas.find((d) => d.seat === n)?.delta;
+    const delta = phase === 'WAITING' || this.settle?.saveFailed ? undefined : this.settle?.deltas.find((d) => d.seat === n)?.delta;
     part('delta', delta, (layer) => {
       if (delta === undefined) return;
       const text = delta > 0 ? `+${delta}` : String(delta);
@@ -2106,7 +2110,7 @@ export class TableView {
         label(standBox, `${idx + 1}. ${p.nickname}`, cx - cellW / 2 + 12, cy, wide ? 17 : 20, THEME.text, {
           bold: idx === 0,
           align: 'left',
-          maxWidth: cellW - 68,
+          maxWidth: cellW - 96,
         });
         label(standBox, scoreStr, cx + cellW / 2 - 12, cy, wide ? 18 : 21, scColor, {
           bold: true,
@@ -2117,6 +2121,10 @@ export class TableView {
 
       // Recent Hand-by-Hand Log
       const logTitleY = standY - standH / 2 - (wide ? 26 : 34);
+      if (this.drawHistoryLog(modal, logTitleY, wide)) {
+        this.popIn(modal, 0.18);
+        return;
+      }
       label(modal, `近期对局记录（共 ${this.history.length} 局）`, -(modalW - 64) / 2, logTitleY, wide ? 18 : 21, THEME.gold, {
         bold: true,
         align: 'left',

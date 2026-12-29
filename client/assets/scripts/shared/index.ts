@@ -11,3 +11,5 @@ export * from './ddz-evaluate';
 export * from './ddz';
 export * from './pdk-evaluate';
 export * from './pdk';
+export * from './nn-evaluate';
+export * from './nn';

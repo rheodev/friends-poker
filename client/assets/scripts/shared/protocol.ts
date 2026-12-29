@@ -1,4 +1,6 @@
 // Generated from packages/core by scripts/sync-shared.mjs. Do not edit.
+import type { NnType } from './nn-evaluate';
+
 export type Suit = 0 | 1 | 2 | 3;
 export type Rank = 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16;
 export type Card = { suit: Suit; rank: Rank };
@@ -22,13 +24,14 @@ export type Action =
   | { type: 'compare'; targetSeat: number }
   | { type: 'fold' };
 
-export type GameType = 'zjh' | 'holdem' | 'ddz' | 'pdk';
+export type GameType = 'zjh' | 'holdem' | 'ddz' | 'pdk' | 'nn';
 
 export function isGameType(value: unknown): value is GameType {
-  return value === 'zjh' || value === 'holdem' || value === 'ddz' || value === 'pdk';
+  return value === 'zjh' || value === 'holdem' || value === 'ddz' || value === 'pdk' || value === 'nn';
 }
 
 export type DdzMode = 'score' | 'rob';
+export type NnMode = 'classic' | 'crazy';
 export type DdzDouble = 1 | 2 | 4;
 
 export interface RoomRules {
@@ -42,6 +45,7 @@ export interface RoomRules {
   ddzShow: boolean;
   /** 0 means no limit. */
   ddzCap: 64 | 256 | 0;
+  nnMode: NnMode;
 }
 
 export const DEFAULT_RULES: RoomRules = {
@@ -54,6 +58,7 @@ export const DEFAULT_RULES: RoomRules = {
   ddzDouble: false,
   ddzShow: false,
   ddzCap: 64,
+  nnMode: 'classic',
 };
 
 export const GAME_RULES: Record<GameType, (keyof RoomRules)[]> = {
@@ -61,6 +66,7 @@ export const GAME_RULES: Record<GameType, (keyof RoomRules)[]> = {
   holdem: ['bigBlind', 'buyInBB', 'runTwice'],
   ddz: ['ddzMode', 'ddzDouble', 'ddzShow', 'ddzCap'],
   pdk: [],
+  nn: ['nnMode'],
 };
 
 /** The rules that apply to `game`; anything another game owns is dropped. */
@@ -79,6 +85,7 @@ export type Phase =
   | 'WAITING'
   | 'DEALING'
   | 'BIDDING'
+  | 'BANKER'
   | 'DOUBLING'
   | 'PLAYING'
   | 'BETTING'
@@ -170,6 +177,7 @@ export interface PublicState {
   ddzDouble: boolean;
   ddzShow: boolean;
   ddzCap: number;
+  nnMode: string;
   robCount: number;
   dealerSeat: number;
   turnSeat: number;
@@ -203,6 +211,11 @@ export interface SettleMeta {
   doubles?: Record<number, number>;
   shown?: boolean;
   fullShutSeats?: number[];
+  banker?: number;
+  robMultiplier?: number;
+  bets?: Record<number, number>;
+  /** Niu-niu hand type and payout multiplier per seat. */
+  hands?: Record<number, { type: NnType; niu: number; multiplier: number }>;
 }
 
 export interface SettleRun {
@@ -211,6 +224,7 @@ export interface SettleRun {
 }
 
 export interface SettleMessage {
+  saveFailed?: boolean;
   winners: number[];
   pot: number;
   pots?: { amount: number; winners: number[] }[];

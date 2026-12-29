@@ -24,6 +24,7 @@ import { DdzView } from './ddz';
 import { renderFinal } from './final';
 import { HoldemView } from './holdem';
 import { closeLobbyProfile, initialForm, renderLobby, type LobbyForm } from './lobby';
+import { NnView } from './nn';
 import { PdkView } from './pdk';
 import { TableView } from './table';
 
@@ -340,7 +341,9 @@ export class App extends Component {
           ? DdzView
           : game === 'pdk'
             ? PdkView
-            : TableView;
+            : game === 'nn'
+              ? NnView
+              : TableView;
     this.table = new TableCtor(this.screen, {
       playerId: profile.playerId,
       send: (type, payload) => this.link?.send(type, payload),

@@ -37,3 +37,8 @@ export function createPdkDeck(): Card[] {
     (card) => !(card.rank === 2 && card.suit !== 0) && !(card.rank === 14 && card.suit === 0),
   );
 }
+
+/** 52-card deck for Niu Niu. */
+export function createNnDeck(): Card[] {
+  return createDeck();
+}

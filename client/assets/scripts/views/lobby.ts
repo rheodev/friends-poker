@@ -159,6 +159,25 @@ const GAME_CARDS: GameCardMeta[] = [
       { card: { suit: 0, rank: 2 }, dx: 36, dy: -4, angle: -15 },
     ],
   },
+  {
+    id: 'nn',
+    btnName: 'gameNn',
+    title: '抢庄牛牛',
+    players: '2–6 人',
+    tagline: '看四张抢庄家',
+    ruleHint: '明牌抢庄 · 自动凑牛',
+    cta: '创建抢庄牛牛房',
+    felt: '#2c1d4a',
+    glow: '#6a48a8',
+    band: '#1a1030',
+    cards: [
+      { card: { suit: 0, rank: 13 }, dx: -56, dy: -7, angle: 14 },
+      { card: { suit: 1, rank: 12 }, dx: -28, dy: 0, angle: 7 },
+      { card: { suit: 2, rank: 11 }, dx: 0, dy: 4, angle: 0 },
+      { card: { suit: 3, rank: 10 }, dx: 28, dy: 0, angle: -7 },
+      { card: { suit: 0, rank: 14 }, dx: 56, dy: -7, angle: -14 },
+    ],
+  },
 ];
 
 let lastSelectedGame: GameType | null = null;
@@ -252,7 +271,7 @@ function drawHeader(root: Node, form: LobbyForm, actions: LobbyActions, wide: bo
     div.moveTo(0, -12);
     div.lineTo(0, 12);
     div.stroke();
-    label(header, '私人牌室 · 四大玩法', -366, -1, 18, THEME.muted, {
+    label(header, '私人牌室 · 五大玩法', -366, -1, 18, THEME.muted, {
       align: 'left',
       maxWidth: 260,
     });
@@ -519,7 +538,7 @@ function drawGameCard(
   });
   label(face, meta.tagline, -w / 2 + 22, bandY + (wide ? 24 : 22), wide ? 17 : 18, selected ? '#c9dfd5' : '#9ab9ac', {
     align: 'left',
-    maxWidth: w - 92,
+    maxWidth: w - 40,
   });
   if (selected) {
     badge(face, '已选', w / 2 - 42, bandY + (wide ? 54 : 49), {
@@ -539,24 +558,27 @@ function drawGameCard(
 }
 
 function drawGames(root: Node, form: LobbyForm, actions: LobbyActions, wide: boolean) {
-  const w = wide ? 350 : 328;
   const h = wide ? 248 : 214;
-  const slots: [number, number][] = wide
+  const [top, bottom] = wide ? [116, -152] : [418, 184];
+  // Three narrow cards above two wide ones, both rows spanning the same width.
+  const slots: [x: number, y: number, w: number][] = wide
     ? [
-        [-405, 116],
-        [-35, 116],
-        [-405, -152],
-        [-35, -152],
+        [-462.5, top, 235],
+        [-220, top, 235],
+        [22.5, top, 235],
+        [-401, bottom, 358],
+        [-39, bottom, 358],
       ]
     : [
-        [-174, 418],
-        [174, 418],
-        [-174, 184],
-        [174, 184],
+        [-231, top, 214],
+        [0, top, 214],
+        [231, top, 214],
+        [-174, bottom, 328],
+        [174, bottom, 328],
       ];
 
   GAME_CARDS.forEach((meta, i) => {
-    const [x, y] = slots[i];
+    const [x, y, w] = slots[i];
     drawGameCard(root, meta, x, y, w, h, meta.id === form.game, wide, () => {
       if (form.game === meta.id) return;
       Object.assign(form, loadOptions(meta.id));
@@ -597,6 +619,7 @@ const GAME_ROWS: Record<GameType, OptionRow[]> = {
     { key: 'ddzCap', title: '封顶', text: (v) => (v ? `${v}倍` : '不封顶') },
   ],
   pdk: [],
+  nn: [{ key: 'nnMode', title: '倍数', text: (v) => (v === 'crazy' ? '疯狂' : '经典') }],
 };
 
 const GAME_TOGGLES: Record<GameType, { key: OptionKey; text: string }[]> = {
@@ -604,6 +627,7 @@ const GAME_TOGGLES: Record<GameType, { key: OptionKey; text: string }[]> = {
   holdem: [{ key: 'runTwice', text: '发两次' }],
   ddz: [{ key: 'ddzDouble', text: '加倍' }, { key: 'ddzShow', text: '明牌' }],
   pdk: [],
+  nn: [],
 };
 
 /** One line under the game name, following the current choices. */
@@ -616,6 +640,7 @@ function ruleSummary(form: LobbyForm): string {
     const mode = form.ddzMode === 'rob' ? '抢地主翻倍' : '叫分翻倍';
     return `${mode} · ${form.ddzCap ? `封顶 ${form.ddzCap} 倍` : '不封顶'}`;
   }
+  if (form.game === 'nn') return form.nnMode === 'crazy' ? '疯狂倍数 · 牛牛 10 倍' : '经典倍数 · 牛牛 4 倍';
   return getGameMeta(form.game).ruleHint;
 }
 
