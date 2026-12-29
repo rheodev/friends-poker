@@ -16,13 +16,13 @@ import { GameError, type Card, type NnMode } from './protocol';
 export const NN_PACING = {
   dealStep: 40, flight: 200, hop: 80, pulse: 180, hold: 300, margin: 100,
 };
-export const nnDealMs = (count: number) =>
-  (4 * count - 1) * NN_PACING.dealStep + NN_PACING.flight + NN_PACING.margin;
+export const nnDealMs = (count: number, rounds = 4) =>
+  (rounds * count - 1) * NN_PACING.dealStep + NN_PACING.flight + NN_PACING.margin;
 export const nnHops = (tied: number) => tied > 1 ? Math.max(6, tied * 2) : 0;
 export const nnBankerMs = (tied: number) =>
   nnHops(tied) * NN_PACING.hop + 2 * NN_PACING.pulse + NN_PACING.hold + NN_PACING.margin;
 
-/** 'deal' waits for the fifth card. */
+/** 'deal' waits for the post-bet deal. */
 export type NnStage = 'rob' | 'bet' | 'deal' | 'show' | 'done';
 
 export interface NnPlayer {
@@ -65,7 +65,7 @@ export interface NnResult {
   hands: NnResultHand[];
 }
 
-/** Deals four cards to every seat. */
+/** Only robbing players see four cards before betting. */
 export function createNn(options: { seats: number[]; deck: Card[]; mode: NnMode; bankerSeat?: number }): NnState {
   const { bankerSeat } = options;
   if (bankerSeat !== undefined && !options.seats.includes(bankerSeat)) throw new GameError('INVALID_TARGET');
@@ -75,7 +75,7 @@ export function createNn(options: { seats: number[]; deck: Card[]; mode: NnMode;
     mode: options.mode,
     players: options.seats.map((seat) => ({
       seat,
-      cards: deck.splice(0, 4),
+      cards: bankerSeat === undefined ? deck.splice(0, 4) : [],
       rob: -1,
       bet: 0,
       shown: false,
@@ -134,10 +134,11 @@ export function applyNnBet(state: NnState, seat: number, factor: NnBet): NnState
 export function dealNnFifth(state: NnState): NnState {
   if (state.stage !== 'deal') throw new GameError('INVALID_ACTION');
   const deck = state.deck.slice();
+  const players = state.players.map((p) => ({ ...p, cards: p.cards.length ? p.cards : deck.splice(0, 4) }));
   return {
     ...state,
     stage: 'show',
-    players: state.players.map((p) => ({ ...p, cards: [...p.cards, ...deck.splice(0, 1)] })),
+    players: players.map((p) => ({ ...p, cards: [...p.cards, ...deck.splice(0, 1)] })),
     deck,
   };
 }

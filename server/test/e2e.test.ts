@@ -544,6 +544,11 @@ describe('over the network', () => {
     await until(() => state().phase === 'BETTING');
     expect(state()).toMatchObject({ ...config, dealerSeat: 0, nnStreak: 1, nnNextSeat: -1 });
     guest.room.send('bet', { factor: 2 });
+    await until(() => state().phase === 'PLAYING');
+    host.room.send('show', {});
+    await until(() => state().players[0].open.length === 5);
+    expect(state().players[1].open).toHaveLength(0);
+    guest.room.send('show', {});
     await until(() => state().handNo === 2);
     const { meta } = host.inbox.find((m) => m.type === 'settle')!.payload;
     const hand = meta.hands[0];

@@ -166,7 +166,7 @@ const GAME_CARDS: GameCardMeta[] = [
     title: '牛牛',
     players: '2–6 人',
     tagline: '抢庄或固定坐庄',
-    ruleHint: '看四张下注 · 自动凑牛',
+    ruleHint: '闲家下注 · 自动凑牛',
     cta: '创建牛牛房',
     felt: '#2c1d4a',
     glow: '#6a48a8',

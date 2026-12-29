@@ -20,6 +20,7 @@ export class NnView extends TableView {
   private cardsHandNo = 0;
   /** Cards in my last drawn hand, so that only a newly dealt fifth card flips. */
   private drawnCount = 0;
+  private revealOrigin: number | null = null;
   private results = new Map<number, { result: SettleMessage; names: Map<number, string> }>();
 
   protected override topGameTag(): string {
@@ -39,6 +40,7 @@ export class NnView extends TableView {
     if (this.cardsHandNo !== handNo) this.cards = null;
     this.settle = null;
     this.drawnCount = 0;
+    this.revealOrigin = null;
   }
 
   protected override onGameMessage(type: string, payload: any): boolean {
@@ -52,8 +54,10 @@ export class NnView extends TableView {
   protected override onStateChanged(previous: any, state: any) {
     // The settlement resend can precede the initial snapshot on reconnect.
     if (!previous && state.phase === 'SETTLING' && this.settle) this.recordHand(this.settle);
-    if (!previous || state.handNo <= previous.handNo || document.hidden || reducedMotion()) return;
-    this.dealRounds(4);
+    if (!previous || document.hidden || reducedMotion()) return;
+    if (state.nnBanker === 'fixed') {
+      if (previous.phase === 'BETTING' && state.phase === 'DEALING') this.dealRounds(5);
+    } else if (state.handNo > previous.handNo) this.dealRounds(4);
   }
 
   private dealRounds(rounds: number, only?: number[]) {
@@ -85,6 +89,7 @@ export class NnView extends TableView {
       rob ||= player.bid >= 0 && prev.bid < 0;
       bet ||= player.double > 0 && !prev.double;
       if (player.open?.length === 5 && !prev.open?.length) {
+        if (player.seat === this.me()?.seat && this.revealOrigin !== null && !reducedMotion()) continue;
         const hand = evaluateNn(decodeCards(player.open), state.nnMode as NnMode);
         sfx.play(special(hand) ? 'bigHand' : 'flip');
         if (special(hand)) this.burstSparkles(...this.position(player.seat), 14, THEME.goldBright);
@@ -163,12 +168,36 @@ export class NnView extends TableView {
     return this.settle?.hands.find((h) => h.seat === seat)?.cards;
   }
 
+  private canShow(me: any) {
+    return this.state.nnBanker === 'fixed' && this.state.phase === 'PLAYING' &&
+      me?.status === 'active' && !me.open?.length;
+  }
+
+  private reveal(index: number) {
+    if (this.blocked || !this.canShow(this.me())) return;
+    this.revealOrigin = index;
+    if (sfx.vibration && typeof navigator !== 'undefined') navigator.vibrate?.(16);
+    this.submit('show');
+  }
+
   protected override renderHand() {
     const wide = this.isWide();
     const hy = this.handY();
     const me = this.me();
     const { phase, handNo, nnMode } = this.state;
-    const cards = me ? this.settledCards(me.seat) ?? this.cards : null;
+    const width = wide ? 84 : 112;
+    const step = wide ? 58 : 74;
+    if (this.canShow(me)) {
+      const key = `backs:${wide}:${handNo}`;
+      if (key === this.drawnHand) return;
+      this.drawnHand = key;
+      this.hand.destroyAllChildren();
+      for (let i = -2; i <= 2; i++) {
+        onTap(card(this.hand, i * step, hy, width), () => this.reveal(i + 2));
+      }
+      return;
+    }
+    const cards = me ? this.seatCards(me).shown ?? this.cards : null;
     // Only hide the opening deal; keep all four cards visible during the fifth.
     const visible = cards && me.status === 'active' && phase !== 'WAITING' && phase !== 'ENDED' &&
       !(phase === 'DEALING' && !this.dealingFifth());
@@ -178,40 +207,55 @@ export class NnView extends TableView {
     this.hand.destroyAllChildren();
     if (!visible) return;
 
-    const width = wide ? 84 : 112;
-    const step = wide ? 58 : 74;
     const hand = cards.length === 5 ? evaluateNn(cards, nnMode as NnMode) : null;
     const ordered = hand ? [...hand.split[0], ...hand.split[1]] : cards;
     const xs = hand ? groupedXs(hand, step, wide ? 34 : 40) : ordered.map((_, i) => (i - 1.5) * step);
     const fifth = cards.length === 5 && this.drawnCount === 4 && !reducedMotion() ? cards[4] : null;
+    const origin = hand && phase === 'PLAYING' && !this.drawnCount && !reducedMotion() && !document.hidden
+      ? this.revealOrigin : null;
     this.drawnCount = cards.length;
 
     const fan = node(this.hand, 0, hy);
+    let lastFlip = 0;
+    let soundedDelay = -1;
     ordered.forEach((face, i) => {
-      const flips = fifth !== null && face.rank === fifth.rank && face.suit === fifth.suit;
-      const shown = card(fan, xs[i], 0, width, flips ? undefined : face);
+      const flips = origin !== null || (fifth !== null && face.rank === fifth.rank && face.suit === fifth.suit);
+      const x = origin === null ? xs[i] : (i - 2) * step;
+      const shown = card(fan, x, 0, width, flips ? undefined : face);
       if (!flips) return;
+      const delay = origin === null ? 0 : Math.abs(i - origin) * 0.085;
+      const lift = origin === null ? 0 : width * 0.2;
+      lastFlip = Math.max(lastFlip, delay);
       // The back and the face share one slot, so the overlap order of the fan is kept.
       const slot = shown.getSiblingIndex();
       tween(shown)
-        .to(0.16, { scale: new Vec3(0, 1.08, 1) }, { easing: 'quadIn' })
+        .delay(delay)
+        .to(0.16, { position: new Vec3(x, lift, 0), scale: new Vec3(0, 1.08, 1) }, { easing: 'quadIn' })
         .call(() => {
           if (!fan.isValid) return;
           shown.destroy();
-          const front = card(fan, xs[i], 0, width, face);
+          const front = card(fan, x, lift, width, face);
           front.setSiblingIndex(slot);
           front.setScale(0, 1.08, 1);
-          tween(front).to(0.2, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
-          sfx.play('flip');
+          tween(front).to(0.2, { position: new Vec3(xs[i], 0, 0), scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+          // Cards equally far from the tap flip together, with one sound.
+          if (delay > soundedDelay) {
+            sfx.play(delay ? 'deal' : 'flip');
+            soundedDelay = delay;
+          }
         })
         .start();
     });
 
     if (hand) {
       const rank = this.handBadge(this.hand, hand, 0, hy - (wide ? 76 : 104), wide ? 18 : 22);
-      if (fifth) {
+      if (fifth || origin !== null) {
         rank.setScale(0, 0, 1);
-        tween(rank).delay(0.4).to(0.2, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
+        tween(rank).delay(lastFlip + 0.4).call(() => {
+          if (origin === null || !special(hand) || document.hidden) return;
+          sfx.play('bigHand');
+          this.burstSparkles(0, hy, 14, THEME.goldBright);
+        }).to(0.2, { scale: new Vec3(1, 1, 1) }, { easing: 'backOut' }).start();
       }
     }
   }
@@ -296,7 +340,7 @@ export class NnView extends TableView {
   }
 
   private dealingFifth() {
-    return this.players().some((p) => p.double > 0);
+    return this.state.nnBanker !== 'fixed' && this.players().some((p) => p.double > 0);
   }
 
   private settlementCaption() {
@@ -377,7 +421,7 @@ export class NnView extends TableView {
   protected override actionBar(me: any, _myTurn: boolean, wide: boolean): { status: DockStatus; buttons: ButtonOptions[] } {
     const { phase, dealerSeat } = this.state;
     const choices = this.choices(me);
-    const timed = phase === 'BIDDING' || phase === 'BETTING';
+    const timed = phase === 'BIDDING' || phase === 'BETTING' || (phase === 'PLAYING' && this.state.deadline > 0);
     let text = '';
     if (phase === 'BIDDING') text = choices.length ? '选择抢庄倍数 · 超时不抢' : '已选择 · 等待揭晓庄家';
     else if (phase === 'BANKER') {
@@ -388,6 +432,7 @@ export class NnView extends TableView {
       const rob = Math.max(1, this.state.players[String(dealerSeat)].bid);
       text = choices.length ? `庄 ×${rob} · 超时下注 ×1` : me.seat === dealerSeat ? `你是庄家 ×${rob} · 等待闲家下注` : '已下注 · 等待其他闲家';
     }
+    else if (phase === 'PLAYING' && timed) text = this.canShow(me) ? '点按手牌开牌 · 超时自动开牌' : '已开牌 · 等待其他玩家';
     else if (phase === 'SETTLING') text = '本局结算中…';
 
     const step = wide ? 164 : 141;
@@ -437,6 +482,10 @@ export class NnView extends TableView {
 
   protected override handleGameKey(code: string, key: string, me: any): boolean {
     if (me.status !== 'active') return false;
+    if (this.canShow(me) && (code === 'Space' || key === 'Enter')) {
+      this.reveal(2);
+      return true;
+    }
     const choices = this.choices(me);
     const choice = choices.length === 1
       ? code === 'Space' || key === 'Enter' ? choices[0] : undefined

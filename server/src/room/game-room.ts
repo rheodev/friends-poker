@@ -71,6 +71,7 @@ const NN_COMMANDS: Record<string, z.ZodTypeAny> = {
   ...COMMON_COMMANDS,
   rob: z.strictObject({ score: z.literal([0, 1, 2, 3, 4]) }),
   bet: z.strictObject({ factor: z.literal([1, 2, 3, 5]) }),
+  show: z.strictObject({}),
 };
 /** A rejected choice value reports the game's own error instead of INVALID_ACTION. */
 const CHOICE_ERRORS: Record<string, [field: string, code: string]> = {

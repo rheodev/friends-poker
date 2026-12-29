@@ -17,9 +17,7 @@ import {
   shuffleDeck,
   type Card,
   type NnAction,
-  type NnBet,
   type NnMode,
-  type NnRob,
   type NnState,
 } from '@fgf/core';
 import {
@@ -31,9 +29,7 @@ import {
   type PlayerPublicFields,
 } from './base-table';
 
-export type NnPlayCommand =
-  | { type: 'rob'; score: NnRob }
-  | { type: 'bet'; factor: NnBet };
+export type NnPlayCommand = NnAction;
 
 export type NnCommand = LobbyCommand | NnPlayCommand;
 
@@ -67,7 +63,8 @@ export class NnTable extends BaseTable<NnPlayCommand> {
   }
 
   protected override hasSharedDeadline(): boolean {
-    return this.phase === 'BIDDING' || this.phase === 'BETTING';
+    return this.phase === 'BIDDING' || this.phase === 'BETTING' ||
+      (this.phase === 'PLAYING' && this.hand?.stage === 'show');
   }
 
   private nextBanker(seats: number[]): number {
@@ -94,16 +91,17 @@ export class NnTable extends BaseTable<NnPlayCommand> {
       deck: shuffleDeck(createNnDeck(), this.options.randomInt),
       mode: this.mode,
     });
+    if (this.banker === 'fixed') return this.startStage('BETTING');
     this.phase = 'DEALING';
     this.sendHands();
     this.timer = this.options.clock.setTimeout(() => {
-      this.startStage(this.banker === 'fixed' ? 'BETTING' : 'BIDDING');
+      this.startStage('BIDDING');
       this.options.io.changed();
     }, this.options.timings.nnDeal ?? nnDealMs(seats.length));
   }
 
   protected play(member: Member, command: NnPlayCommand): void {
-    const phase = { rob: 'BIDDING', bet: 'BETTING' }[command.type];
+    const phase = { rob: 'BIDDING', bet: 'BETTING', show: 'PLAYING' }[command.type];
     if (!this.hand || this.phase !== phase) throw new GameError('INVALID_ACTION');
     this.apply(member.seat, command);
     this.missed.delete(member.playerId);
@@ -119,7 +117,7 @@ export class NnTable extends BaseTable<NnPlayCommand> {
       if (this.closed || member.online || !this.hand || this.hand.stage === 'done') return;
       this.trustees.add(playerId);
       // A pending core action may still be gated by a deal or banker reveal.
-      if (this.hasSharedDeadline()) this.autoPlay((m) => m === member);
+      if (this.phase === 'BIDDING' || this.phase === 'BETTING') this.autoPlay((m) => m === member);
       this.options.io.changed();
     }, 5_000));
   }
@@ -134,7 +132,7 @@ export class NnTable extends BaseTable<NnPlayCommand> {
     this.missed.delete(member.playerId);
     this.trustees.delete(member.playerId);
     const held = this.hand?.players.find((p) => p.seat === member.seat);
-    if (held && (this.hand!.stage !== 'done' || this.phase === 'PLAYING')) {
+    if (this.banker === 'rob' && held && (this.hand!.stage !== 'done' || this.phase === 'PLAYING')) {
       this.options.io.send(member.playerId, 'hand', { handNo: this.handNo, cards: held.cards });
     }
   }
@@ -267,13 +265,22 @@ export class NnTable extends BaseTable<NnPlayCommand> {
     } else if (next.stage === 'deal') {
       this.timer?.clear();
       this.phase = 'DEALING';
+      const fixed = this.banker === 'fixed';
       this.timer = this.options.clock.setTimeout(() => {
         this.hand = dealNnFifth(this.hand!);
-        this.sendHands();
         this.phase = 'PLAYING';
-        for (const { seat } of this.hand.players) this.apply(seat, { type: 'show' });
+        if (fixed) {
+          this.deadline = this.options.clock.now() + 5_000;
+          this.timer = this.options.clock.setTimeout(() => {
+            this.autoPlay(() => true);
+            this.options.io.changed();
+          }, 5_000);
+        } else {
+          this.sendHands();
+          this.autoPlay(() => true);
+        }
         this.options.io.changed();
-      }, this.options.timings.street ?? 1_000);
+      }, fixed ? this.options.timings.nnDeal ?? nnDealMs(next.players.length, 5) : this.options.timings.street ?? 1_000);
     } else {
       this.timer?.clear();
       this.timer = this.options.clock.setTimeout(() => {
