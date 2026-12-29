@@ -18,6 +18,8 @@ function random(seed: number) {
 function createNnTable(
   options: {
     players?: number;
+    nnBanker?: 'rob' | 'fixed';
+    nnFirst?: 'random' | 'host';
     totalHands?: number;
     baseStake?: number;
     timings?: Partial<Timings>;
@@ -32,6 +34,8 @@ function createNnTable(
   const timings = { ...DEFAULT_TIMINGS, street: 10, settle: 10, ...options.timings };
   const table = new NnTable({
     code: '778899',
+    nnBanker: options.nnBanker,
+    nnFirst: options.nnFirst,
     host: player(0),
     totalHands: options.totalHands ?? 10,
     baseStake: options.baseStake,
@@ -73,6 +77,63 @@ const code = (fn: () => void) => {
 };
 
 describe('nn table scenarios', () => {
+  it.each([
+    [1, 'niu', 0, 1],
+    [3, 'niu', 6, 0],
+    [2042, 'wuxiao', 0, 0],
+  ] as const)('selects the next fixed banker by hand (seed %i)', (seed, type, niu, next) => {
+    const t = createNnTable({ nnBanker: 'fixed', nnFirst: 'host', randomInt: random(seed) });
+    t.start();
+    expect(t.state()).toMatchObject({ phase: 'BETTING', dealerSeat: 0, nnStreak: 1 });
+    expect(code(() => t.act(1, { type: 'rob', score: 1 }))).toBe('INVALID_ACTION');
+    expect(code(() => t.act(0, { type: 'bet', factor: 2 }))).toBe('INVALID_AMOUNT');
+    t.act(1, { type: 'bet', factor: 2 });
+    t.act(2, { type: 'bet', factor: 3 });
+    t.clock.advance(1510);
+    const meta = t.log.sent.findLast((m) => m.type === 'settle')!.payload.meta;
+    expect(meta.robMultiplier).toBe(1);
+    expect(meta.hands[0]).toMatchObject({ type, niu });
+    expect(t.state().nnNextSeat).toBe(next);
+    t.clock.advance(10);
+    expect(t.state()).toMatchObject({ dealerSeat: next, nnStreak: next === 0 ? 2 : 1 });
+  });
+
+  it('skips a disconnected successor and restores the streak on reconnect', () => {
+    const t = createNnTable({ nnBanker: 'fixed', nnFirst: 'host', randomInt: random(1) });
+    t.start();
+    t.clock.advance(20_000 + 1510);
+    expect(t.state().nnNextSeat).toBe(1);
+    t.table.leave('p1');
+    expect(t.state().nnNextSeat).toBe(2);
+    t.clock.advance(10);
+    t.table.join(player(1));
+    expect(t.state()).toMatchObject({ dealerSeat: 2, nnStreak: 1 });
+  });
+
+  it('draws the first banker once, wraps clockwise and resets on rematch', () => {
+    const t = createNnTable({ nnBanker: 'fixed', totalHands: 30, randomInt: random(2) });
+    t.start();
+    let banker = 2;
+    let wrapped = false;
+    for (let i = 1; i <= 30; i++) {
+      expect(t.state()).toMatchObject({ phase: 'BETTING', dealerSeat: banker, handNo: i });
+      t.clock.advance(20_000 + 1510);
+      const hand = t.log.sent.findLast((m) => m.type === 'settle')!.payload.meta.hands[banker];
+      if (hand.type === 'niu' && !hand.niu) {
+        banker = (banker + 1) % 3;
+        wrapped ||= banker === 0;
+      }
+      expect(t.state().nnNextSeat).toBe(i === 30 ? -1 : banker);
+      t.clock.advance(10);
+      if (i !== 30) t.deal();
+    }
+    expect(wrapped).toBe(true);
+    t.act(0, { type: 'rematch' });
+    expect(t.state()).toMatchObject({ dealerSeat: -1, nnStreak: 0 });
+    t.start();
+    expect(t.state().nnStreak).toBe(1);
+  });
+
   it('runs rob, bet, fifth card and auto show, advancing as soon as everyone has chosen', () => {
     const t = createNnTable({ baseStake: 5 });
     t.start();

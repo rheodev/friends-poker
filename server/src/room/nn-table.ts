@@ -9,7 +9,9 @@ import {
   DEFAULT_RULES,
   encodeCard,
   GameError,
+  nextSeat,
   nnBankerMs,
+  type RoomRules,
   nnDealMs,
   settleNn,
   shuffleDeck,
@@ -37,6 +39,8 @@ export type NnCommand = LobbyCommand | NnPlayCommand;
 
 export interface NnTableOptions extends BaseTableOptions {
   nnMode?: NnMode;
+  nnBanker?: RoomRules['nnBanker'];
+  nnFirst?: RoomRules['nnFirst'];
 }
 
 /** All three choice stages are simultaneous and share one countdown. */
@@ -46,10 +50,16 @@ export class NnTable extends BaseTable<NnPlayCommand> {
   private offlineTimers = new Map<string, { clear(): void }>();
   private missed = new Set<string>();
   private readonly mode: NnMode;
+  private readonly banker: RoomRules['nnBanker'];
+  private readonly first: RoomRules['nnFirst'];
+  private retainBanker = false;
+  private streak = 0;
 
   constructor(options: NnTableOptions) {
     super({ ...options, timings: { ...options.timings, settle: Math.min(options.timings.settle, 5_000) } });
     this.mode = options.nnMode ?? DEFAULT_RULES.nnMode;
+    this.banker = options.nnBanker ?? DEFAULT_RULES.nnBanker;
+    this.first = options.nnFirst ?? DEFAULT_RULES.nnFirst;
   }
 
   protected override isTurnPhase(): boolean {
@@ -60,13 +70,26 @@ export class NnTable extends BaseTable<NnPlayCommand> {
     return this.phase === 'BIDDING' || this.phase === 'BETTING';
   }
 
-  /** The banker is only known once the robbing is over. */
-  protected pickDealer(): number {
-    return -1;
+  private nextBanker(seats: number[]): number {
+    if (this.retainBanker && seats.includes(this.dealerSeat)) return this.dealerSeat;
+    return nextSeat(seats, this.dealerSeat);
+  }
+
+  protected pickDealer(seats: number[]): number {
+    if (this.banker === 'rob') return -1;
+    if (this.handNo > 0) {
+      const seat = this.nextBanker(seats);
+      this.streak = seat === this.dealerSeat ? this.streak + 1 : 1;
+      return seat;
+    }
+    this.streak = 1;
+    if (this.first === 'host') return this.find(this.hostId)!.seat;
+    return seats[this.options.randomInt(seats.length)];
   }
 
   protected beginHand(seats: number[]): void {
     this.hand = createNn({
+      bankerSeat: this.banker === 'fixed' ? this.dealerSeat : undefined,
       seats,
       deck: shuffleDeck(createNnDeck(), this.options.randomInt),
       mode: this.mode,
@@ -74,7 +97,7 @@ export class NnTable extends BaseTable<NnPlayCommand> {
     this.phase = 'DEALING';
     this.sendHands();
     this.timer = this.options.clock.setTimeout(() => {
-      this.startStage('BIDDING');
+      this.startStage(this.banker === 'fixed' ? 'BETTING' : 'BIDDING');
       this.options.io.changed();
     }, this.options.timings.nnDeal ?? nnDealMs(seats.length));
   }
@@ -136,6 +159,8 @@ export class NnTable extends BaseTable<NnPlayCommand> {
   }
 
   protected resetMatch(): void {
+    this.streak = 0;
+    this.retainBanker = false;
     this.clearTrustees();
   }
 
@@ -150,8 +175,16 @@ export class NnTable extends BaseTable<NnPlayCommand> {
   }
 
   protected gamePublicFields(): GamePublicFields {
+    // Recompute at deal time too: a player may disconnect during settlement.
+    const seats = this.banker === 'fixed' && this.phase === 'SETTLING' &&
+      !this.endRequested && this.handNo < this.options.totalHands
+      ? this.online().map((m) => m.seat) : [];
     return {
       game: 'nn',
+      nnBanker: this.banker,
+      nnFirst: this.first,
+      nnStreak: this.streak,
+      nnNextSeat: seats.length >= this.minPlayers() ? this.nextBanker(seats) : -1,
       rule235: false,
       nnMode: this.mode,
       turnSeat: -1,
@@ -253,6 +286,10 @@ export class NnTable extends BaseTable<NnPlayCommand> {
   private finish(): void {
     this.clearTrustees();
     const result = settleNn(this.hand!);
+    if (this.banker === 'fixed') {
+      const banker = result.hands.find((h) => h.seat === result.bankerSeat)!;
+      this.retainBanker = banker.type !== 'niu' || banker.niu > 0;
+    }
     const seats = result.hands.map((h) => h.seat);
     const cards: { seat: number; cards: Card[] }[] = result.hands.map(({ seat, cards }) => ({
       seat,

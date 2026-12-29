@@ -109,6 +109,8 @@ export const CHOICES = {
   ddzShow: [false, true],
   ddzCap: [64, 256, 0],
   nnMode: ['classic', 'crazy'],
+  nnBanker: ['rob', 'fixed'],
+  nnFirst: ['random', 'host'],
 } as const;
 
 export interface RoomConfig extends RoomRules {

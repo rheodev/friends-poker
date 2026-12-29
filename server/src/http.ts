@@ -41,6 +41,8 @@ const roomBody = z.object({
   ddzShow: z.boolean().default(DEFAULT_RULES.ddzShow),
   ddzCap: z.literal([64, 256, 0]).default(DEFAULT_RULES.ddzCap),
   nnMode: z.enum(['classic', 'crazy']).default(DEFAULT_RULES.nnMode),
+  nnBanker: z.enum(['rob', 'fixed']).default(DEFAULT_RULES.nnBanker),
+  nnFirst: z.enum(['random', 'host']).default(DEFAULT_RULES.nnFirst),
   requestId: z.string().min(1).max(64).optional(),
 }).refine(({ totalHands, hands }) =>
   totalHands === undefined ? hands !== undefined : hands === undefined || hands === totalHands,

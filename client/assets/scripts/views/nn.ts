@@ -23,7 +23,7 @@ export class NnView extends TableView {
   private results = new Map<number, { result: SettleMessage; names: Map<number, string> }>();
 
   protected override topGameTag(): string {
-    return '抢庄牛牛';
+    return this.state.nnBanker === 'fixed' ? '固定坐庄' : '抢庄牛牛';
   }
 
   protected override showPot(): boolean {
@@ -169,9 +169,9 @@ export class NnView extends TableView {
     const me = this.me();
     const { phase, handNo, nnMode } = this.state;
     const cards = me ? this.settledCards(me.seat) ?? this.cards : null;
-    // Before the robbing starts the cards are still flying in.
+    // Only hide the opening deal; keep all four cards visible during the fifth.
     const visible = cards && me.status === 'active' && phase !== 'WAITING' && phase !== 'ENDED' &&
-      !(phase === 'DEALING' && me.bid < 0);
+      !(phase === 'DEALING' && !this.dealingFifth());
     const key = visible ? JSON.stringify([wide, cards, handNo]) : '';
     if (key === this.drawnHand) return;
     this.drawnHand = key;
@@ -250,7 +250,7 @@ export class NnView extends TableView {
   }
 
   protected override extraSeatMarksKey(player: PublicPlayer): unknown {
-    return [player.acted, player.bid, player.double, this.state.dealerSeat];
+    return [player.acted, player.bid, player.double, this.state.dealerSeat, this.state.nnStreak];
   }
 
   protected override drawExtraSeatMarks(layer: Node, player: PublicPlayer, r: number, wide: boolean) {
@@ -259,9 +259,12 @@ export class NnView extends TableView {
     let text = '';
     if (phase === 'BIDDING' && player.acted) text = '已选';
     else if (phase === 'BANKER') text = player.bid ? `抢 ×${player.bid}` : '不抢';
+    else if (player.seat === dealerSeat && this.state.nnBanker === 'fixed') {
+      text = this.state.nnStreak > 1 ? `连庄${this.state.nnStreak}局` : '庄 ×1';
+    }
     else if (player.seat === dealerSeat) text = `庄 ×${player.bid || 1}`;
     else if (phase === 'BETTING' && player.acted) text = '已下注';
-    else if (phase === 'BETTING') text = player.bid ? `抢 ×${player.bid}` : '不抢';
+    else if (phase === 'BETTING' && this.state.nnBanker !== 'fixed') text = player.bid ? `抢 ×${player.bid}` : '不抢';
     else if (player.double) text = `下注 ×${player.double}`;
     const side = this.slot(player.seat).side;
     // The settlement score takes the place above the avatar.
@@ -292,6 +295,23 @@ export class NnView extends TableView {
     };
   }
 
+  private dealingFifth() {
+    return this.players().some((p) => p.double > 0);
+  }
+
+  private settlementCaption() {
+    const { nnNextSeat, dealerSeat, players } = this.state;
+    if (!(nnNextSeat >= 0)) return super.settleText();
+    const left = Math.max(0, Math.ceil((this.settleEndsAt - Date.now()) / 1000));
+    const name = players[String(nnNextSeat)]?.nickname ?? `${nnNextSeat + 1}号`;
+    const shortName = [...name].length > 5 ? [...name].slice(0, 4).join('') + '…' : name;
+    const open = players[String(dealerSeat)]?.open;
+    const hand = open?.length === 5 ? evaluateNn(decodeCards(open), this.state.nnMode) : null;
+    const reason = nnNextSeat === dealerSeat ? '有牛连庄'
+      : `${hand?.type === 'niu' && !hand.niu ? '无牛，' : ''}${shortName}接庄`;
+    return `${reason} · ${left}s`;
+  }
+
   private bankerReason() {
     const highest = this.state.players[String(this.state.dealerSeat)].bid;
     if (!highest) return '无人抢庄，随机定庄 ×1';
@@ -306,10 +326,11 @@ export class NnView extends TableView {
       p.status === 'active' && (phase !== 'BETTING' || p.seat !== dealerSeat));
     const done = eligible.filter((p) => p.acted).length;
     const progress = `${done}/${eligible.length}`;
-    this.part(this.center, 'status', waiting ? null : [phase, dealerSeat, progress], (layer) => {
+    const fifth = phase === 'DEALING' && this.dealingFifth();
+    this.part(this.center, 'status', waiting ? null : [phase, dealerSeat, progress, fifth, this.state.nnNextSeat], (layer) => {
       if (waiting) return;
       const text = settling
-        ? super.settleText()
+        ? this.settlementCaption()
         : phase === 'BIDDING'
           ? `抢庄  ${progress}`
           : phase === 'BANKER'
@@ -318,7 +339,7 @@ export class NnView extends TableView {
               ? `闲家下注  ${progress}`
               : phase === 'PLAYING'
                 ? '亮牌'
-                : dealerSeat < 0 ? '发牌中…' : '补发第 5 张…';
+                : fifth ? '补发第 5 张…' : '发牌中…';
       const pill = badge(layer, text, potX, potY, {
         fill: THEME.panel,
         textFill: settling ? THEME.goldBright : THEME.text,
@@ -330,7 +351,7 @@ export class NnView extends TableView {
       });
       if (!settling) return;
       const caption = pill.getComponentInChildren(Label)!;
-      return () => { caption.string = super.settleText(); };
+      return () => { caption.string = this.settlementCaption(); };
     });
   }
 
@@ -364,7 +385,7 @@ export class NnView extends TableView {
       text = `${me.seat === dealerSeat ? '你' : banker.nickname}坐庄 ×${banker.bid || 1}`;
     }
     else if (phase === 'BETTING') {
-      const rob = this.state.players[String(dealerSeat)].bid || 1;
+      const rob = Math.max(1, this.state.players[String(dealerSeat)].bid);
       text = choices.length ? `庄 ×${rob} · 超时下注 ×1` : me.seat === dealerSeat ? `你是庄家 ×${rob} · 等待闲家下注` : '已下注 · 等待其他闲家';
     }
     else if (phase === 'SETTLING') text = '本局结算中…';
@@ -514,7 +535,9 @@ export class NnView extends TableView {
       },
       { text: `五小牛 ×${special.wuxiao} > 炸弹牛 ×${special.bomb} > 五花牛 ×${special.wuhua} > 牛牛` },
       { text: '同牌型比最大单张，再比花色 ♠ > ♥ > ♣ > ♦' },
-      { text: '输赢 = 底分 × 抢庄 × 下注 × 赢家牌型倍数' },
+      { text: this.state.nnBanker === 'fixed'
+        ? `首局${this.state.nnFirst === 'host' ? '房主' : '随机'}坐庄 ×1，有牛连庄，无牛顺时针换庄`
+        : '输赢 = 底分 × 抢庄 × 下注 × 赢家牌型倍数' },
     ];
   }
 }

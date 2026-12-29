@@ -531,6 +531,28 @@ describe('over the network', () => {
     expect(ranking.reduce((sum: number, r: any) => sum + r.score, 0)).toBe(0);
   }, 30_000);
 
+  it('validates fixed banker options and starts directly with a host banker', async () => {
+    const config = { game: 'nn', totalHands: 5, nnBanker: 'fixed', nnFirst: 'host' };
+    expect((await api('/api/rooms', { ...config, nnFirst: 'other' }, tokens[0])).status).toBe(400);
+    const { body } = await api('/api/rooms', config, tokens[0]);
+    const host = await connect(tokens[0], body.roomId);
+    const guest = await connect(tokens[1], body.roomId);
+    const state = () => view(host.room);
+    guest.room.send('ready', { value: true });
+    await until(() => state().players?.[1]?.ready);
+    host.room.send('start', {});
+    await until(() => state().phase === 'BETTING');
+    expect(state()).toMatchObject({ ...config, dealerSeat: 0, nnStreak: 1, nnNextSeat: -1 });
+    guest.room.send('bet', { factor: 2 });
+    await until(() => state().handNo === 2);
+    const { meta } = host.inbox.find((m) => m.type === 'settle')!.payload;
+    const hand = meta.hands[0];
+    expect(state().dealerSeat).toBe(hand.type === 'niu' && !hand.niu ? 1 : 0);
+    host.room.send('end', {});
+    await guest.room.leave();
+    await host.room.leave();
+  });
+
   it('plays 5 nn hands with 4 clients over the network including reconnect', async () => {
     const created = await api('/api/rooms', { game: 'nn', totalHands: 5, nnMode: 'crazy' }, tokens[0]);
     const id = created.body.roomId;

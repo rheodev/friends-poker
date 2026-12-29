@@ -45,6 +45,8 @@ export interface RoomRules {
   /** 0 means no limit. */
   ddzCap: 64 | 256 | 0;
   nnMode: NnMode;
+  nnBanker: 'rob' | 'fixed';
+  nnFirst: 'random' | 'host';
 }
 
 export const DEFAULT_RULES: RoomRules = {
@@ -58,6 +60,8 @@ export const DEFAULT_RULES: RoomRules = {
   ddzShow: false,
   ddzCap: 64,
   nnMode: 'classic',
+  nnBanker: 'rob',
+  nnFirst: 'random',
 };
 
 export const GAME_RULES: Record<GameType, (keyof RoomRules)[]> = {
@@ -65,7 +69,7 @@ export const GAME_RULES: Record<GameType, (keyof RoomRules)[]> = {
   holdem: ['bigBlind', 'buyInBB', 'runTwice'],
   ddz: ['ddzMode', 'ddzDouble', 'ddzShow', 'ddzCap'],
   pdk: [],
-  nn: ['nnMode'],
+  nn: ['nnMode', 'nnBanker', 'nnFirst'],
 };
 
 /** The rules that apply to `game`; anything another game owns is dropped. */
@@ -177,6 +181,10 @@ export interface PublicState {
   ddzShow: boolean;
   ddzCap: number;
   nnMode: string;
+  nnBanker: string;
+  nnFirst: string;
+  nnStreak: number;
+  nnNextSeat: number;
   robCount: number;
   dealerSeat: number;
   turnSeat: number;

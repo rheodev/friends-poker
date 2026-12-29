@@ -66,10 +66,12 @@ export interface NnResult {
 }
 
 /** Deals four cards to every seat. */
-export function createNn(options: { seats: number[]; deck: Card[]; mode: NnMode }): NnState {
+export function createNn(options: { seats: number[]; deck: Card[]; mode: NnMode; bankerSeat?: number }): NnState {
+  const { bankerSeat } = options;
+  if (bankerSeat !== undefined && !options.seats.includes(bankerSeat)) throw new GameError('INVALID_TARGET');
   const deck = options.deck.slice();
   return {
-    stage: 'rob',
+    stage: bankerSeat === undefined ? 'rob' : 'bet',
     mode: options.mode,
     players: options.seats.map((seat) => ({
       seat,
@@ -79,8 +81,8 @@ export function createNn(options: { seats: number[]; deck: Card[]; mode: NnMode 
       shown: false,
     })),
     deck,
-    bankerSeat: -1,
-    robMultiplier: 0,
+    bankerSeat: bankerSeat ?? -1,
+    robMultiplier: bankerSeat === undefined ? 0 : 1,
   };
 }
 

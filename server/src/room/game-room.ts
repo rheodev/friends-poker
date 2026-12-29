@@ -170,7 +170,7 @@ export function createGameRoom(deps: RoomDeps) {
             : game === 'pdk'
               ? new PdkTable(baseOptions)
               : game === 'nn'
-                ? new NnTable({ ...baseOptions, nnMode: rules.nnMode })
+                ? new NnTable({ ...baseOptions, nnMode: rules.nnMode, nnBanker: rules.nnBanker, nnFirst: rules.nnFirst })
                 : new Table({
                   ...baseOptions,
                   rule235: normalized235,

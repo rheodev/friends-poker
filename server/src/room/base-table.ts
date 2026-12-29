@@ -120,6 +120,10 @@ export interface GamePublicFields {
   ddzShow?: boolean;
   ddzCap?: number;
   nnMode?: string;
+  nnBanker?: string;
+  nnFirst?: string;
+  nnStreak?: number;
+  nnNextSeat?: number;
   robCount?: number;
   turnSeat: number;
   round: number;
@@ -353,6 +357,10 @@ export abstract class BaseTable<TPlayCommand extends { type: string }> {
       ddzShow: game.ddzShow ?? false,
       ddzCap: game.ddzCap ?? 0,
       nnMode: game.nnMode ?? '',
+      nnBanker: game.nnBanker ?? '',
+      nnFirst: game.nnFirst ?? '',
+      nnStreak: game.nnStreak ?? 0,
+      nnNextSeat: game.nnNextSeat ?? -1,
       robCount: game.robCount ?? 0,
       dealerSeat: this.dealerSeat,
       turnSeat: turning ? game.turnSeat : -1,

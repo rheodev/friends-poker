@@ -162,11 +162,11 @@ const GAME_CARDS: GameCardMeta[] = [
   {
     id: 'nn',
     btnName: 'gameNn',
-    title: '抢庄牛牛',
+    title: '牛牛',
     players: '2–6 人',
-    tagline: '看四张抢庄家',
-    ruleHint: '明牌抢庄 · 自动凑牛',
-    cta: '创建抢庄牛牛房',
+    tagline: '抢庄或固定坐庄',
+    ruleHint: '看四张下注 · 自动凑牛',
+    cta: '创建牛牛房',
     felt: '#2c1d4a',
     glow: '#6a48a8',
     band: '#1a1030',
@@ -619,7 +619,10 @@ const GAME_ROWS: Record<GameType, OptionRow[]> = {
     { key: 'ddzCap', title: '封顶', text: (v) => (v ? `${v}倍` : '不封顶') },
   ],
   pdk: [],
-  nn: [{ key: 'nnMode', title: '倍数', text: (v) => (v === 'crazy' ? '疯狂' : '经典') }],
+  nn: [
+    { key: 'nnBanker', title: '坐庄', text: (v) => v === 'fixed' ? '固定坐庄' : '抢庄牛牛' },
+    { key: 'nnMode', title: '倍数', text: (v) => v === 'crazy' ? '疯狂' : '经典' },
+  ],
 };
 
 const GAME_TOGGLES: Record<GameType, { key: OptionKey; text: string }[]> = {
@@ -640,6 +643,7 @@ function ruleSummary(form: LobbyForm): string {
     const mode = form.ddzMode === 'rob' ? '抢地主翻倍' : '叫分翻倍';
     return `${mode} · ${form.ddzCap ? `封顶 ${form.ddzCap} 倍` : '不封顶'}`;
   }
+  if (form.game === 'nn' && form.nnBanker === 'fixed') return '有牛连庄 · 无牛顺时针换庄';
   if (form.game === 'nn') return form.nnMode === 'crazy' ? '疯狂倍数 · 牛牛 10 倍' : '经典倍数 · 牛牛 4 倍';
   return getGameMeta(form.game).ruleHint;
 }
@@ -712,7 +716,8 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
   }
 
   // Subtle horizontal divider
-  const divY = topY - 38;
+  const fixed = form.game === 'nn' && form.nnBanker === 'fixed';
+  const divY = topY - (fixed && !wide ? 28 : 38);
   const div = node(box, 0, divY).addComponent(Graphics);
   div.strokeColor = color(THEME.border, 125);
   div.lineWidth = 1.5;
@@ -727,9 +732,13 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
   const labelSize = wide ? 19 : 24;
   const firstY = divY - (wide ? (extra ? 38 : 40) : 38);
   const rows = [...COMMON_ROWS, ...GAME_ROWS[form.game]];
+  // Use the summary space for the extra choice without moving the join panel.
+  if (fixed) rows.splice(rows.length - 1, 0, {
+    key: 'nnFirst', title: '首庄', text: (v) => v === 'host' ? '房主坐庄' : '随机坐庄',
+  });
 
   rows.forEach(({ key, title, text, name = key }, r) => {
-    const y = firstY - r * step;
+    const y = firstY - r * (fixed && !wide ? 56 : step) + (fixed ? 6 : 0);
     const values: readonly unknown[] = CHOICES[key];
     const btnW = (groupW - gap * (values.length - 1)) / values.length;
     label(box, title, -innerW / 2, y, labelSize, THEME.text, {
@@ -769,7 +778,7 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
     ...(form.game === 'ddz' && form.ddzShow ? ['明牌'] : []),
   ].join(' · ');
   const bottom = -boxH / 2;
-  label(box, summary, 0, bottom + (wide ? 122 : 112), wide ? 15 : 18, THEME.muted, { maxWidth: innerW });
+  if (!fixed) label(box, summary, 0, bottom + (wide ? 122 : 112), wide ? 15 : 18, THEME.muted, { maxWidth: innerW });
 
   // Primary CTA button reflecting active game
   button(box, {
@@ -777,9 +786,9 @@ function renderCreate(root: Node, form: LobbyForm, actions: LobbyActions, wide: 
     text: meta.cta,
     hotkey: 'Enter',
     x: 0,
-    y: bottom + (wide ? 70 : 60),
+    y: bottom + (fixed ? 52 : wide ? 70 : 60),
     width: innerW,
-    height: wide ? 64 : 74,
+    height: wide || fixed ? 64 : 74,
     radius: 18,
     size: wide ? 25 : 32,
     fill: THEME.primary,
